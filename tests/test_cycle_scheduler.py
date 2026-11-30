@@ -1,10 +1,20 @@
 """Tests for CycleScheduler."""
 
+import time
+from datetime import datetime, timedelta, timezone
+
 import pytest
-from unittest.mock import MagicMock, AsyncMock, patch, call
+from unittest.mock import DEFAULT, MagicMock, AsyncMock, patch, call
 from homeassistant.core import HomeAssistant
+from vtherm_api.command_receipt import (
+    AppliedCommandReceipt,
+    CommandAlteration,
+    CommandReceiptKind,
+    InterfaceCommandReceiptScheduler,
+)
 
 from custom_components.versatile_thermostat.cycle_scheduler import CycleScheduler
+from custom_components.versatile_thermostat.valve_command import ValveCommandMixin
 from custom_components.versatile_thermostat.underlyings import UnderlyingEntityType
 from custom_components.versatile_thermostat.vtherm_hvac_mode import (
     VThermHvacMode_HEAT,
@@ -19,16 +29,36 @@ from custom_components.versatile_thermostat.vtherm_hvac_mode import (
 
 
 def make_underlying(name="R1", active=False, entity_type=UnderlyingEntityType.SWITCH):
-    """Create a mock underlying entity."""
+    """Create a mock underlying entity.
+
+    Like a real switch, an accepted command updates both the commanded state
+    (is_on_part_running) and the observed state (is_device_active). A refused
+    turn_on (turn_on.return_value = False) records nothing.
+    """
     under = MagicMock()
-    under.turn_on = AsyncMock(return_value=True)
-    under.turn_off = AsyncMock()
+
+    def _record(is_on: bool):
+        under.is_on_part_running = is_on
+        under.is_device_active = is_on
+
+    async def _turn_on():
+        if under.turn_on.return_value is not False:
+            _record(True)
+        return DEFAULT
+
+    async def _turn_off():
+        _record(False)
+        return DEFAULT
+
+    under.turn_on = AsyncMock(return_value=True, side_effect=_turn_on)
+    under.turn_off = AsyncMock(side_effect=_turn_off)
     under.set_valve_open_percent = AsyncMock()
     under.is_device_active = active
+    under.is_on_part_running = None
     under.min_activation_delay_sec = 0
     under.min_deactivation_delay_sec = 0
     under.entity_type = entity_type
-    
+
     # Mock last_change to return a large elapsed time (e.g. 1000 seconds)
     import datetime
     delta_mock = MagicMock()
@@ -65,6 +95,217 @@ def make_hass():
 
 class TestCycleSchedulerLifecycle:
     """Tests for CycleScheduler start_cycle, cancel_cycle, etc."""
+
+    @pytest.mark.parametrize("on_percent", [0.8, 1.0])
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_refused_start_stops_before_next_underlying(self, mock_call_later, on_percent):
+        """An explicit refusal stops the attempt and cleans all current relays."""
+        thermostat = make_thermostat()
+        underlyings = [make_underlying("R1"), make_underlying("R2"), make_underlying("R3")]
+        underlyings[0].turn_on.return_value = False
+        scheduler = CycleScheduler(make_hass(), thermostat, underlyings, 600)
+
+        async def collective_off():
+            await scheduler.cancel_cycle()
+            for underlying in underlyings:
+                await underlying.turn_off()
+
+        thermostat.async_underlying_entity_turn_off = AsyncMock(side_effect=collective_off)
+        start = AsyncMock()
+        receipt = AsyncMock()
+        scheduler.register_cycle_start_callback(start)
+        scheduler.register_command_receipt_callback(receipt)
+        with patch.object(scheduler, "_fire_underlying_power", wraps=scheduler._fire_underlying_power) as power_hook:
+            await scheduler.start_cycle(VThermHvacMode_HEAT, on_percent, force=True)
+
+        start.assert_awaited_once()
+        receipt.assert_awaited_once()
+        thermostat.async_underlying_entity_turn_off.assert_awaited_once()
+        assert all(under.turn_off.await_count == 1 for under in underlyings)
+        assert all(under.turn_on.await_count == 0 for under in underlyings[1:])
+        assert not underlyings[0]._should_be_on
+        mock_call_later.assert_not_called()
+        thermostat.incremente_energy.assert_not_called()
+        assert all(args.args[0].value != "cycle_start" for args in power_hook.await_args_list)
+
+    @pytest.mark.parametrize("on_percent", [0.5, 1.0])
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_command_error_keeps_existing_handling(self, mock_call_later, on_percent):
+        """A service exception is not reclassified as an explicit refusal."""
+        thermostat = make_thermostat()
+        underlying = make_underlying()
+        underlying.turn_on.side_effect = RuntimeError("service failed")
+        scheduler = CycleScheduler(make_hass(), thermostat, [underlying], 600)
+
+        if on_percent == 1.0:
+            with pytest.raises(RuntimeError, match="service failed"):
+                await scheduler.start_cycle(VThermHvacMode_HEAT, on_percent, force=True)
+            mock_call_later.assert_not_called()
+        else:
+            await scheduler.start_cycle(VThermHvacMode_HEAT, on_percent, force=True)
+            assert mock_call_later.call_count == 2
+        thermostat.async_underlying_entity_turn_off.assert_not_called()
+
+    @pytest.mark.parametrize("on_percent", [0.5, 1.0])
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_cleanup_error_does_not_continue_start(self, mock_call_later, on_percent):
+        """A failed cleanup must escape rather than rearming the refused attempt."""
+        thermostat = make_thermostat()
+        thermostat.async_underlying_entity_turn_off = AsyncMock(side_effect=RuntimeError("cleanup failed"))
+        first = make_underlying("R1")
+        second = make_underlying("R2")
+        first.turn_on.return_value = False
+        scheduler = CycleScheduler(make_hass(), thermostat, [first, second], 600)
+
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await scheduler.start_cycle(VThermHvacMode_HEAT, on_percent, force=True)
+
+        second.turn_on.assert_not_awaited()
+        mock_call_later.assert_not_called()
+        assert not first._should_be_on
+
+    @pytest.mark.parametrize("on_percent", [0.5, 1.0])
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_none_result_is_not_refusal(self, mock_call_later, on_percent):
+        """A historical no-result command still follows the normal schedule."""
+        thermostat = make_thermostat()
+        underlying = make_underlying()
+        underlying.turn_on.return_value = None
+        scheduler = CycleScheduler(make_hass(), thermostat, [underlying], 600)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, on_percent, force=True)
+
+        assert underlying._should_be_on
+        assert scheduler._cycle_end_unsub is not None
+        assert mock_call_later.call_count == (2 if on_percent < 1 else 1)
+
+    @pytest.mark.parametrize("on_percent", [0.5, 1.0])
+    @pytest.mark.parametrize("replace", [True, False])
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_refusal_does_not_clean_replaced_or_cancelling_cycle(self, mock_call_later, on_percent, replace):
+        """Local cleanup cannot cancel a replacement or reenter cancellation."""
+        thermostat = make_thermostat()
+        thermostat.async_underlying_entity_turn_off = AsyncMock()
+        underlying = make_underlying()
+        scheduler = CycleScheduler(make_hass(), thermostat, [underlying], 600)
+
+        async def refuse():
+            if replace:
+                scheduler._states = []
+            else:
+                scheduler._is_cancelling = True
+            return False
+
+        underlying.turn_on.side_effect = refuse
+        await scheduler.start_cycle(VThermHvacMode_HEAT, on_percent, force=True)
+        thermostat.async_underlying_entity_turn_off.assert_not_awaited()
+        mock_call_later.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_later_tick_refusal_cancels_both_handles_and_stops_all(self, mock_call_later, freezer):
+        """A refused later relay cannot leave an earlier one on without a timer."""
+        freezer.move_to("2024-01-01T00:00:00Z")
+        handles = []
+
+        def register_timer(_hass, delay, callback):
+            handle = {"delay": delay, "callback": callback, "active": True}
+            handles.append(handle)
+
+            def cancel():
+                handle["active"] = False
+
+            return cancel
+
+        mock_call_later.side_effect = register_timer
+        thermostat = make_thermostat()
+        first = make_underlying("R1")
+        second = make_underlying("R2")
+        second.turn_on.return_value = False
+        scheduler = CycleScheduler(make_hass(), thermostat, [first, second], 600)
+
+        async def collective_off():
+            await scheduler.cancel_cycle()
+            await first.turn_off()
+            await second.turn_off()
+
+        thermostat.async_underlying_entity_turn_off = AsyncMock(side_effect=collective_off)
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.5, force=True)
+        assert len([handle for handle in handles if handle["active"]]) == 2
+        first.is_device_active = True
+        freezer.tick(timedelta(seconds=300))
+        tick = next(handle for handle in handles if handle["delay"] == 300)
+        tick["active"] = False
+        assert await tick["callback"](None) is False
+
+        thermostat.async_underlying_entity_turn_off.assert_awaited_once()
+        assert first.turn_off.await_count >= 1
+        second.turn_off.assert_awaited_once()
+        assert not second._should_be_on
+        assert not [handle for handle in handles if handle["active"]]
+        thermostat.incremente_energy.assert_not_called()
+
+    @pytest.mark.parametrize("elapsed", [0, 30])
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_interruption_cancels_undistributed_deadlines(self, mock_call_later, freezer, elapsed):
+        """Ordinary OFF cancels distinct timers without crediting or restarting."""
+        freezer.move_to("2024-01-01T00:00:00Z")
+        handles = []
+
+        def register_timer(_hass, delay, callback):
+            handle = {
+                "deadline": datetime.now(timezone.utc) + timedelta(seconds=delay),
+                "callback": callback,
+                "active": True,
+            }
+            handles.append(handle)
+
+            def cancel():
+                handle["active"] = False
+
+            handle["cancel"] = cancel
+            return cancel
+
+        mock_call_later.side_effect = register_timer
+        thermostat = make_thermostat()
+        underlying = make_underlying()
+        scheduler = CycleScheduler(make_hass(), thermostat, [underlying], 300)
+        cycle_end = AsyncMock()
+        scheduler.register_cycle_end_callback(cycle_end)
+
+        async def collective_off():
+            await scheduler.cancel_cycle()
+            await underlying.turn_off()
+
+        thermostat.async_underlying_entity_turn_off = AsyncMock(side_effect=collective_off)
+        with patch.object(scheduler, "start_cycle", wraps=scheduler.start_cycle) as starts:
+            await scheduler.start_cycle(VThermHvacMode_HEAT, 0.5, force=True)
+            assert {handle["cancel"] for handle in handles if handle["active"]} == {
+                scheduler._tick_unsub, scheduler._cycle_end_unsub
+            }
+            assert len(handles) == 2
+            freezer.tick(timedelta(seconds=elapsed))
+            await thermostat.async_underlying_entity_turn_off()
+            underlying.turn_off.assert_awaited_once()
+            assert cycle_end.await_count == (1 if elapsed == 30 else 0)
+            thermostat.incremente_energy.assert_not_called()
+            assert not [handle for handle in handles if handle["active"]]
+
+            freezer.tick(timedelta(seconds=300 - elapsed))
+            for handle in handles:
+                if handle["active"] and handle["deadline"] <= datetime.now(timezone.utc):
+                    handle["active"] = False
+                    await handle["callback"](None)
+            assert starts.await_count == 1
+            assert cycle_end.await_count == (1 if elapsed == 30 else 0)
+            thermostat.incremente_energy.assert_not_called()
+            assert not [handle for handle in handles if handle["active"]]
 
     @pytest.mark.asyncio
     @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
@@ -159,6 +400,27 @@ class TestCycleSchedulerLifecycle:
 
     @pytest.mark.asyncio
     @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_zero_on_time_turns_off_unobserved_on_command(self, mock_call_later):
+        """A zero-percent cycle turns off a switch before its ON state is observed."""
+        mock_call_later.return_value = MagicMock()
+
+        hass = make_hass()
+        thermostat = make_thermostat()
+        r1 = make_underlying()
+        r1.is_on_part_running = False
+        r1.turn_on.side_effect = lambda: setattr(r1, "is_on_part_running", True)
+        scheduler = CycleScheduler(hass, thermostat, [r1], 600)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.5, force=True)
+        assert r1.is_device_active is False
+        assert r1.is_on_part_running is True
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.0, force=True)
+
+        r1.turn_off.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
     async def test_full_power_all_on_immediately(self, mock_call_later):
         """100% power: all underlyings turned on immediately."""
         mock_cancel = MagicMock()
@@ -241,8 +503,11 @@ class TestCycleSchedulerLifecycle:
 
         # Previous cancel functions were called
         assert mock_cancel.call_count >= initial_calls
-        # R1 turned on again
-        r1.turn_on.assert_called_once()
+        # The new cycle starts in R1's ON part: R1 is still commanded ON, so no command is sent again
+        r1.turn_on.assert_not_called()
+        assert r1.is_on_part_running is True
+        assert scheduler._current_on_percent == 0.5
+        assert mock_call_later.call_count > initial_calls  # the new cycle was scheduled
 
 
 # ─────────────────────────────────────────────
@@ -387,6 +652,52 @@ class TestCycleSchedulerCallbacks:
         assert scheduler._valve_cycle_trace[0] == (0.0, 0.2)
         assert scheduler._valve_cycle_trace[1][0] == pytest.approx(300.0, rel=1e-4)
         assert scheduler._valve_cycle_trace[1][1] == pytest.approx(0.6)
+
+    @pytest.mark.asyncio
+    @patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later")
+    async def test_valve_cycle_uses_command_retained_by_thermostat(
+        self,
+        mock_call_later,
+    ):
+        """Valve updates must send and trace the thermostat-retained command."""
+        mock_call_later.return_value = MagicMock()
+
+        class ValveThermostat:
+            """Minimal thermostat exposing the over-valve command contract."""
+
+            def __init__(self):
+                self.valve_open_percent = 0
+                self.calls = []
+                self._on_time_sec = 0
+                self._off_time_sec = 0
+
+            def apply_valve_command_percent(self, on_percent, force=False):
+                self.calls.append((on_percent, force))
+                self.valve_open_percent = round(on_percent * 100)
+                return self.valve_open_percent / 100.0
+
+            def __str__(self):
+                return "ValveThermostat"
+
+        hass = make_hass()
+        thermostat = ValveThermostat()
+        valve = make_underlying("V1", active=False, entity_type=UnderlyingEntityType.VALVE)
+        scheduler = CycleScheduler(hass, thermostat, [valve], 600)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.234, force=True)
+
+        assert thermostat.valve_open_percent == 23
+        assert thermostat.calls == [(0.234, True)]
+        assert scheduler._active_on_percent == pytest.approx(0.23)
+        assert scheduler._valve_cycle_trace == [(0.0, 0.23)]
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.678, force=False)
+
+        assert thermostat.valve_open_percent == 68
+        assert thermostat.calls == [(0.234, True), (0.678, False)]
+        assert scheduler._active_on_percent == pytest.approx(0.68)
+        assert scheduler._valve_cycle_trace[-1][1] == pytest.approx(0.68)
+        assert valve.set_valve_open_percent.await_count == 2
 
     @pytest.mark.asyncio
     @patch("custom_components.versatile_thermostat.cycle_scheduler.time.time")
@@ -562,3 +873,392 @@ class TestUnderlyingStateUpdates:
         assert r2._on_time_sec == 180
         assert r2._off_time_sec == 420
         assert r2._hvac_mode == VThermHvacMode_COOL
+
+
+# ─────────────────────────────────────────────
+# Tests for applied-command receipts
+# ─────────────────────────────────────────────
+
+
+class FakeValveThermostat(ValveCommandMixin):
+    """Minimal valve thermostat using the real valve command filter."""
+
+    def __init__(self, dpercent: int = 0, period_min: int = 0):
+        self._valve_open_percent = None
+        self._last_calculation_timestamp = None
+        self._auto_regulation_dpercent = dpercent
+        self._auto_regulation_period_min = period_min
+        self._on_time_sec = 0
+        self._off_time_sec = 0
+        self.is_sleeping = False
+        self.now = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        self.recalculate_later_calls = 0
+
+    @property
+    def valve_open_percent(self) -> int:
+        return self._valve_open_percent or 0
+
+    def do_recalculate_later(self):
+        self.recalculate_later_calls += 1
+
+    def update_custom_attributes(self):
+        pass
+
+    def async_write_ha_state(self):
+        pass
+
+    def incremente_energy(self):
+        pass
+
+    def __str__(self):
+        return "FakeValveThermostat"
+
+
+def record_receipts(scheduler: CycleScheduler, events: list | None = None) -> list[AppliedCommandReceipt]:
+    """Register a receipt callback storing every receipt (and an event marker)."""
+    receipts: list[AppliedCommandReceipt] = []
+
+    async def on_receipt(receipt: AppliedCommandReceipt):
+        receipts.append(receipt)
+        if events is not None:
+            events.append("receipt")
+
+    scheduler.register_command_receipt_callback(on_receipt)
+    return receipts
+
+
+async def end_master_cycle(scheduler: CycleScheduler):
+    """Run the master cycle end as if the full cycle had elapsed."""
+    scheduler._cycle_start_time -= scheduler._cycle_duration_sec
+    await scheduler._on_master_cycle_end(None)
+
+
+VALVE_ENTITY_TYPES = pytest.mark.parametrize(
+    "entity_type",
+    [UnderlyingEntityType.VALVE, UnderlyingEntityType.VALVE_REGULATION],
+    ids=["over_valve", "over_climate_valve"],
+)
+
+
+@patch("custom_components.versatile_thermostat.cycle_scheduler.async_call_later", return_value=MagicMock())
+class TestCommandReceipts:
+    """Tests for the AppliedCommandReceipt emission (vtherm_api command receipt contract)."""
+
+    async def test_scheduler_implements_receipt_protocol(self, _mock_call_later):
+        """The scheduler satisfies the optional receipt protocol of vtherm_api."""
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [make_underlying("R1")], 600)
+        assert isinstance(scheduler, InterfaceCommandReceiptScheduler)
+        assert scheduler.is_valve_mode is False
+
+    async def test_switch_cycle_start_receipt(self, _mock_call_later):
+        """A switch cycle start emits CYCLE_START after the start callbacks and before the actuation."""
+        events: list = []
+        r1 = make_underlying("R1")
+        r1.turn_on = AsyncMock(side_effect=lambda: events.append("turn_on"))
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [r1], 600)
+
+        async def on_start(**_kwargs):
+            events.append("start")
+
+        scheduler.register_cycle_start_callback(on_start)
+        receipts = record_receipts(scheduler, events)
+
+        before = time.monotonic()
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.234, force=True, request_id=7)
+
+        assert events == ["start", "receipt", "turn_on"]
+        assert len(receipts) == 1
+        receipt = receipts[0]
+        assert receipt.kind == CommandReceiptKind.CYCLE_START
+        assert receipt.request_id == 7
+        assert receipt.hvac_mode == "heat"
+        assert receipt.requested_on_percent == pytest.approx(0.234)
+        assert receipt.on_time_sec == 140
+        assert receipt.off_time_sec == 459
+        assert receipt.applied_on_percent == pytest.approx(140 / 600)
+        assert receipt.cycle_duration_sec == 600
+        assert before <= receipt.cycle_start_monotonic <= receipt.monotonic
+        assert receipt.is_repeat is False
+        assert receipt.alterations == frozenset()
+
+    async def test_switch_repeat_keeps_request_id(self, _mock_call_later):
+        """The automatic restart emits CYCLE_START with is_repeat and the same request."""
+        events: list = []
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [make_underlying("R1")], 600)
+
+        async def on_end(**_kwargs):
+            events.append("end")
+
+        async def on_start(**_kwargs):
+            events.append("start")
+
+        scheduler.register_cycle_end_callback(on_end)
+        scheduler.register_cycle_start_callback(on_start)
+        receipts = record_receipts(scheduler, events)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.234, force=True, request_id=7)
+        events.clear()
+        await end_master_cycle(scheduler)
+
+        assert events == ["end", "start", "receipt"]
+        assert len(receipts) == 2
+        repeat = receipts[1]
+        assert repeat.kind == CommandReceiptKind.CYCLE_START
+        assert repeat.request_id == 7
+        assert repeat.is_repeat is True
+        assert repeat.requested_on_percent == pytest.approx(0.234)
+        assert repeat.applied_on_percent == pytest.approx(140 / 600)
+        assert repeat.cycle_start_monotonic >= receipts[0].cycle_start_monotonic
+
+    async def test_switch_pending_request_receipt_at_next_cycle(self, _mock_call_later):
+        """A request stored as pending emits no receipt until the next cycle applies it."""
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [make_underlying("R1")], 600)
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.5, force=True, request_id=1)
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.3, False, request_id=2)
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.4, False, request_id=3)
+
+        assert [r.request_id for r in receipts] == [1]
+
+        await end_master_cycle(scheduler)
+
+        assert [r.request_id for r in receipts] == [1, 3]
+        assert receipts[1].is_repeat is True
+        assert receipts[1].requested_on_percent == pytest.approx(0.4)
+        assert receipts[1].applied_on_percent == pytest.approx(0.4)
+
+    @pytest.mark.parametrize(
+        ("on_percent", "expected_applied"),
+        [(0.05, 0.0), (0.95, 1.0)],
+        ids=["min_activation", "min_deactivation"],
+    )
+    async def test_switch_min_on_off_alteration_is_sticky(self, _mock_call_later, on_percent, expected_applied):
+        """Min on/off delays flag MIN_ON_OFF, kept by the automatic restart."""
+        scheduler = CycleScheduler(
+            make_hass(),
+            make_thermostat(),
+            [make_underlying("R1")],
+            600,
+            min_activation_delay=60,
+            min_deactivation_delay=60,
+        )
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, on_percent, force=True, request_id=3)
+        await end_master_cycle(scheduler)
+
+        assert len(receipts) == 2
+        for receipt in receipts:
+            assert receipt.request_id == 3
+            assert receipt.alterations == frozenset({CommandAlteration.MIN_ON_OFF})
+            assert receipt.requested_on_percent == pytest.approx(on_percent)
+            assert receipt.applied_on_percent == pytest.approx(expected_applied)
+        assert receipts[1].is_repeat is True
+
+        # A later request without alteration starts clean
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.5, force=True, request_id=4)
+        assert receipts[-1].alterations == frozenset()
+
+    async def test_untagged_request_receipt(self, _mock_call_later):
+        """A positional call without request_id (TPI) emits receipts with request_id None."""
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [make_underlying("R1")], 600)
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.2, True)
+
+        assert len(receipts) == 1
+        assert receipts[0].request_id is None
+        assert receipts[0].kind == CommandReceiptKind.CYCLE_START
+
+    async def test_idle_cycle_kept_with_other_request_id(self, mock_call_later):
+        """request_id does not take part in the idle cycle comparison."""
+        r1 = make_underlying("R1")
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [r1], 600)
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.0, force=True, request_id=1)
+        call_count = mock_call_later.call_count
+        cycle_start_monotonic = scheduler._cycle_start_monotonic
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.0, False, request_id=2)
+
+        assert mock_call_later.call_count == call_count
+        assert scheduler._cycle_start_monotonic == cycle_start_monotonic
+        assert [r.request_id for r in receipts] == [1]
+
+        await end_master_cycle(scheduler)
+        assert [r.request_id for r in receipts] == [1, 2]
+
+    async def test_no_receipt_callback_keeps_behaviour(self, mock_call_later):
+        """Without receipt callback, no receipt is built and the cycle behaves the same."""
+
+        async def run(with_receipts: bool):
+            mock_call_later.reset_mock()
+            r1 = make_underlying("R1")
+            r2 = make_underlying("R2")
+            start_cb = AsyncMock()
+            end_cb = AsyncMock()
+            scheduler = CycleScheduler(make_hass(), make_thermostat(), [r1, r2], 600, 30, 30)
+            scheduler.register_cycle_start_callback(start_cb)
+            scheduler.register_cycle_end_callback(end_cb)
+            if with_receipts:
+                record_receipts(scheduler)
+            await scheduler.start_cycle(VThermHvacMode_HEAT, 0.3, True)
+            await scheduler.start_cycle(VThermHvacMode_HEAT, 0.6, False, request_id=1)
+            await end_master_cycle(scheduler)
+            await scheduler.start_cycle(VThermHvacMode_HEAT, 0.02, force=True, request_id=2)
+            return (
+                start_cb.await_args_list,
+                [c.kwargs["elapsed_ratio"] for c in end_cb.await_args_list],
+                [c.args[1] for c in mock_call_later.call_args_list],
+                r1.turn_on.await_count,
+                r1.turn_off.await_count,
+                r2.turn_on.await_count,
+                (scheduler._current_hvac_mode, scheduler._current_on_time_sec, scheduler._current_on_percent),
+                (scheduler._active_hvac_mode, scheduler._active_on_time_sec, scheduler._active_on_percent),
+            )
+
+        with patch("custom_components.versatile_thermostat.cycle_scheduler.AppliedCommandReceipt") as mock_receipt:
+            without_receipts = await run(with_receipts=False)
+            mock_receipt.assert_not_called()
+
+        assert await run(with_receipts=True) == without_receipts
+
+    async def test_receipt_callback_exception_is_isolated(self, _mock_call_later):
+        """An exception in a receipt callback is logged and does not break the cycle."""
+        r1 = make_underlying("R1")
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [r1], 600)
+        failing_cb = AsyncMock(side_effect=RuntimeError("test error"))
+        scheduler.register_command_receipt_callback(failing_cb)
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.2, force=True, request_id=1)
+
+        failing_cb.assert_awaited_once()
+        assert len(receipts) == 1
+        r1.turn_on.assert_called_once()
+        assert scheduler.is_cycle_running is True
+
+    async def test_unregister_receipt_callback(self, _mock_call_later):
+        """The function returned by the registration removes the callback."""
+        scheduler = CycleScheduler(make_hass(), make_thermostat(), [make_underlying("R1")], 600)
+        cb = AsyncMock()
+        remove = scheduler.register_command_receipt_callback(cb)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.2, force=True, request_id=1)
+        cb.assert_awaited_once()
+
+        remove()
+        remove()  # removing twice is harmless
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.4, force=True, request_id=2)
+        cb.assert_awaited_once()
+
+    @VALVE_ENTITY_TYPES
+    async def test_valve_cycle_start_and_running_updates(self, _mock_call_later, entity_type):
+        """Valve: CYCLE_START with the retained value, then one UPDATE per running-cycle start_cycle."""
+        events: list = []
+        thermostat = FakeValveThermostat()
+        valve = make_underlying("V1", entity_type=entity_type)
+        valve.set_valve_open_percent = AsyncMock(side_effect=lambda: events.append("valve"))
+        scheduler = CycleScheduler(make_hass(), thermostat, [valve], 600)
+
+        async def on_start(**_kwargs):
+            events.append("start")
+
+        scheduler.register_cycle_start_callback(on_start)
+        receipts = record_receipts(scheduler, events)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.234, force=True, request_id=1)
+
+        assert events == ["start", "receipt", "valve"]
+        start = receipts[0]
+        assert start.kind == CommandReceiptKind.CYCLE_START
+        assert start.requested_on_percent == pytest.approx(0.234)
+        assert start.applied_on_percent == pytest.approx(0.23)
+        assert start.alterations == frozenset()
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.678, False, request_id=2)
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.678, False, request_id=3)
+
+        assert [(r.kind, r.request_id) for r in receipts] == [
+            (CommandReceiptKind.CYCLE_START, 1),
+            (CommandReceiptKind.UPDATE, 2),
+            (CommandReceiptKind.UPDATE, 3),
+        ]
+        for update in receipts[1:]:
+            assert update.applied_on_percent == pytest.approx(0.68)
+            assert update.requested_on_percent == pytest.approx(0.678)
+            assert update.alterations == frozenset()
+            assert update.is_repeat is False
+            assert update.cycle_start_monotonic == start.cycle_start_monotonic
+
+    @VALVE_ENTITY_TYPES
+    async def test_valve_retained_by_dpercent_is_sticky(self, _mock_call_later, entity_type):
+        """A valve held back by dpercent flags VALVE_RETAINED, kept by the automatic restart."""
+        thermostat = FakeValveThermostat(dpercent=5)
+        scheduler = CycleScheduler(make_hass(), thermostat, [make_underlying("V1", entity_type=entity_type)], 600)
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.40, force=True, request_id=1)
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.43, False, request_id=2)
+
+        update = receipts[1]
+        assert update.kind == CommandReceiptKind.UPDATE
+        assert update.request_id == 2
+        assert update.requested_on_percent == pytest.approx(0.43)
+        assert update.applied_on_percent == pytest.approx(0.40)
+        assert update.alterations == frozenset({CommandAlteration.VALVE_RETAINED})
+
+        await end_master_cycle(scheduler)
+
+        repeat = receipts[2]
+        assert repeat.kind == CommandReceiptKind.CYCLE_START
+        assert repeat.is_repeat is True
+        assert repeat.request_id == 2
+        assert repeat.requested_on_percent == pytest.approx(0.43)
+        assert repeat.applied_on_percent == pytest.approx(0.40)
+        assert repeat.alterations == frozenset({CommandAlteration.VALVE_RETAINED})
+
+    @VALVE_ENTITY_TYPES
+    async def test_valve_deferred_update_receipt(self, _mock_call_later, entity_type):
+        """apply_valve_update emits an UPDATE without request_id, inside and outside a cycle."""
+        thermostat = FakeValveThermostat()
+        scheduler = CycleScheduler(make_hass(), thermostat, [make_underlying("V1", entity_type=entity_type)], 600)
+        start_cb = AsyncMock()
+        scheduler.register_cycle_start_callback(start_cb)
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.2, force=True, request_id=1)
+        await scheduler.apply_valve_update(VThermHvacMode_HEAT, 0.6)
+
+        start_cb.assert_awaited_once()
+        update = receipts[1]
+        assert update.kind == CommandReceiptKind.UPDATE
+        assert update.request_id is None
+        assert update.applied_on_percent == pytest.approx(0.6)
+        assert update.cycle_start_monotonic == receipts[0].cycle_start_monotonic
+
+        await scheduler.cancel_cycle()
+        await scheduler.apply_valve_update(VThermHvacMode_HEAT, 0.3)
+
+        outside = receipts[2]
+        assert outside.kind == CommandReceiptKind.UPDATE
+        assert outside.request_id is None
+        assert outside.applied_on_percent == pytest.approx(0.3)
+        assert outside.cycle_start_monotonic is None
+
+    async def test_no_receipt_while_inhibited(self, _mock_call_later):
+        """The inhibition gate drops the commands: no receipt for a command that is not applied."""
+        thermostat = make_thermostat()
+        thermostat.is_inhibited = True
+        scheduler = CycleScheduler(make_hass(), thermostat, [make_underlying("R1")], 600)
+        receipts = record_receipts(scheduler)
+
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.5, force=True, request_id=1)
+        assert receipts == []
+
+        # The exit reconciliation runs once the thermostat is no longer inhibited
+        thermostat.is_inhibited = False
+        await scheduler.start_cycle(VThermHvacMode_HEAT, 0.5, force=True, request_id=2)
+        assert [receipt.request_id for receipt in receipts] == [2]

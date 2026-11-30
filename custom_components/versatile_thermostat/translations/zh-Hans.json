@@ -34,8 +34,6 @@
                     "lock": "锁定",
                     "heating_failure_detection": "加热故障检测",
                     "auto_tpi_configuration": "Auto TPI - 配置",
-                    "auto_tpi_avg_settings": "Auto TPI - 加权平均",
-                    "auto_tpi_ema_settings": "Auto TPI - EWMA",
                     "finalize": "全部完成",
                     "configuration_not_complete": "配置未完成"
                 }
@@ -69,6 +67,7 @@
                     "temp_max": "允许的最高温度",
                     "step_temperature": "温度步进",
                     "device_power": "设备功率",
+                    "power_unit": "功率单位（用于设备功率）",
                     "use_central_mode": "启用中央实体控制（需要中央配置）。勾选后可使用 central_mode 选择实体控制此 VTherm。",
                     "use_main_central_config": "使用额外的中央主配置。勾选后使用中央主配置（室外温度、最小值、最大值、步进等）。",
                     "used_by_controls_central_boiler": "用于中央锅炉。勾选后，此 VTherm 可以控制中央锅炉"
@@ -80,7 +79,8 @@
                     "step_temperature": "设置目标温度的温度步长",
                     "temperature_sensor_entity_id": "室温传感器实体 ID",
                     "last_seen_temperature_sensor_entity_id": "室温传感器最后更新时间实体 ID。应为 datetime 传感器",
-                    "external_temperature_sensor_entity_id": "室外温度传感器实体 ID。如果选择中央配置则不使用"
+                    "external_temperature_sensor_entity_id": "室外温度传感器实体 ID。如果选择中央配置则不使用",
+                    "power_unit": "设备功率消耗单位"
                 }
             },
             "features": {
@@ -108,6 +108,10 @@
                     "auto_regulation_mode": "自调节",
                     "auto_regulation_dtemp": "调节阈值",
                     "auto_regulation_periode_min": "调节最短周期",
+                    "opening_threshold_degree": "开启阈值度数",
+                    "min_opening_degrees": "最小开度",
+                    "max_opening_degrees": "最大开度",
+                    "max_closing_degree": "最大关闭度",
                     "auto_regulation_use_device_temp": "使用底层内部温度",
                     "inverse_switch_command": "反向开关指令",
                     "auto_fan_mode": "自动风扇模式",
@@ -125,6 +129,10 @@
                     "auto_regulation_mode": "自动调节目标温度",
                     "auto_regulation_dtemp": "以 °（或阀门的 %）为单位的阈值，低于该阈值将不会发送温度变化",
                     "auto_regulation_periode_min": "两次调节更新之间的时间间隔（分钟）",
+                    "opening_threshold_degree": "阀门开度低于此值时应视为关闭（并应用 max_closing_degree）",
+                    "min_opening_degrees": "当超过先前阈值时每个底层设备的开度最小值，以逗号分隔。默认为 0。示例：20,25,30",
+                    "max_opening_degrees": "开度最大值。阀门的开度永远不会超过该值",
+                    "max_closing_degree": "关闭度最大值。阀门永远不会在高于该值时关闭。将其设置为 100 以完全关闭阀门",
                     "auto_regulation_use_device_temp": "使用底层设备可能提供的内部温度传感器来加速自调节（大多数情况下不需要）",
                     "inverse_switch_command": "对于带导引线和二极管的开关，可能需要反转命令",
                     "auto_fan_mode": "当需要大量加热/冷却时自动启动风扇",
@@ -208,16 +216,18 @@
             },
             "power": {
                 "title": "功率管理",
-                "description": "电源管理属性。\n提供您家的功率和最大功率传感器。\n指定加热器开启时的功耗。\n所有传感器和设备功率应使用相同的单位（kW 或 W）",
+                "description": "功率管理属性。\n为每个 VTherm 的设备功率选择 W 或 kW，并为中央配置选择 W、kW 或自动。\n数值会在内部标准化，因此可以安全地混用 W 和 kW。",
                 "data": {
                     "power_sensor_entity_id": "功率",
                     "max_power_sensor_entity_id": "最大功率",
+                    "power_unit": "中央功率单位",
                     "power_temp": "削峰温度",
                     "use_power_central_config": "采用集中电源配置"
                 },
                 "data_description": {
                     "power_sensor_entity_id": "功率传感器实体 ID",
                     "max_power_sensor_entity_id": "最大功率传感器实体 ID",
+                    "power_unit": "选择功率单位，或选择自动以从传感器自动检测",
                     "power_temp": "削峰温度",
                     "use_power_central_config": "勾选使用中央电源配置。取消选中为此 VTherm 使用特定电源配置"
                 }
@@ -241,6 +251,7 @@
                     "safety_min_on_percent": "启用安全模式的最低功率百分比",
                     "safety_default_on_percent": "安全模式下使用的功率百分比",
                     "repair_incorrect_state": "修复不正确的状态",
+                    "manual_override_duration_min": "手动覆盖持续时间（分钟）",
                     "use_advanced_central_config": "使用中央高级配置"
                 },
                 "data_description": {
@@ -248,6 +259,7 @@
                     "safety_min_on_percent": "安全预设激活的最小加热百分比值。低于此功率百分比时，恒温器将不会进入安全预设状态",
                     "safety_default_on_percent": "安全预设中的默认加热功率百分比值。设置为 0 以在安全预设中关闭加热器",
                     "repair_incorrect_state": "检测到时自动修复底层实体的错误状态。如果底层设备状态与预期状态不匹配，该功能将重新发送所需的命令。",
+                    "manual_override_duration_min": "手动更改温度后，VTherm 将在此时长（分钟）后恢复到之前的预设。0 表示禁用此功能。",
                     "use_advanced_central_config": "勾选使用中央高级配置。取消选中为此 VTherm 使用特定的高级配置"
                 }
             },
@@ -295,46 +307,12 @@
                 "title": "Auto TPI - 配置",
                 "description": "自动 TPI 学习的常规设置。",
                 "data": {
-                    "auto_tpi_learning_type": "学习类型",
                     "heater_heating_time": "加热时间（分钟）",
-                    "heater_cooling_time": "冷却时间（分钟）",
-                    "auto_tpi_heating_rate": "升温速率（{unit}/h）",
-                    "auto_tpi_aggressiveness": "激进程度",
-                    "auto_tpi_enable_advanced_settings": "启用高级参数",
                     "auto_tpi_continuous_kext": "持续学习 Kext"
                 },
                 "data_description": {
-                    "auto_tpi_learning_type": "选择“发现”用于初始启动（加权平均，权重 1），或选择“微调”用于持续调整（EWMA，Alpha 0.08）。",
-                    "heater_heating_time": "达到满功率的时间（分钟）",
-                    "heater_cooling_time": "停止后的冷却时间（分钟）\n\n| 类型 | 加热时间 | 冷却时间 |\n| :--- | :--- | :--- |\n| 电暖器 | 5mn | 7mn |\n| 水暖散热器 | 15mn | 20mn |\n| 地暖 | 30mn | 45mn |",
-                    "auto_tpi_heating_rate": "散热器升温能力（{unit}每小时）。保留为 0 以进行自动学习（引导程序）。",
-                    "auto_tpi_aggressiveness": "学习系数的缩减因子 (50-100%)。较低的值会产生更保守的系数并降低超调风险。",
-                    "auto_tpi_enable_advanced_settings": "勾选后可访问参数微调（Alpha、衰减、权重）。",
+                    "heater_heating_time": "达到满功率的时间（分钟）\n\n| 类型 | 加热时间 |\n| :--- | :--- |\n| 电暖器 | 5mn |\n| 水暖散热器 | 15mn |\n| 地暖 | 30mn |",
                     "auto_tpi_continuous_kext": "选中以启用 AutoTPI 会话之外的外部系数 (Kext) 的持续学习。"
-                }
-            },
-            "auto_tpi_avg_settings": {
-                "title": "Auto TPI - 加权平均",
-                "description": "加权平均法参数。",
-                "data": {
-                    "auto_tpi_avg_initial_weight": "初始权重"
-                },
-                "data_description": {
-                    "auto_tpi_avg_initial_weight": "平均值计算中初始/前一个值的权重"
-                }
-            },
-            "auto_tpi_ema_settings": {
-                "title": "Auto TPI - EWMA",
-                "description": "EWMA 方法的参数。\n\n建议：\n| 场景 | Alpha (ema_alpha) | 衰减率 (ema_decay_rate) |\n| :--- | :--- | :--- |\n| 初始学习 | 0.15 | 0.08 |\n| 精细学习 | 0.08 | 0.12 |\n| 持续学习 | 0.05 | 0.02 |",
-                "data": {
-                    "auto_tpi_ema_alpha": "Alpha",
-                    "auto_tpi_ema_decay_rate": "衰减率",
-                    "auto_tpi_continuous_kext_alpha": "连续 Kext Alpha"
-                },
-                "data_description": {
-                    "auto_tpi_ema_alpha": "平滑因子 (0-1)。更高=更快的适应",
-                    "auto_tpi_ema_decay_rate": "Alpha 随时间下降的速率（稳定）",
-                    "auto_tpi_continuous_kext_alpha": "用于连续 Kext 学习的平滑因子 (Alpha)。默认 0.04（大约 3-5 天适应）。"
                 }
             },
             "sync_device_internal_temp": {
@@ -383,6 +361,7 @@
             "min_opening_degrees_format": "需要逗号分隔的正整数列表。示例：20,25,30",
             "max_opening_degrees_format": "需要一个介于 0 和最大阀门开度之间的逗号分隔的正整数列表。示例：80,85,90",
             "min_max_opening_degrees_inconsistent": "对于每个底层设备，max_opening_degrees 必须严格大于 min_opening_degrees。请检查你的配置。",
+            "valve_control_parameters_cardinality_incorrect": "最小和最大开度列表中的值不能多于已配置的阀门数量",
             "vswitch_configuration_incorrect": "命令自定义配置不正确。对于不是 switch 的底层实体，这是必需的，格式必须为 service_name[/attribute:value]。更多信息请参阅 README。"
         },
         "abort": {
@@ -455,6 +434,7 @@
                     "temp_max": "允许的最高温度",
                     "step_temperature": "温度步进",
                     "device_power": "设备功率",
+                    "power_unit": "功率单位（用于设备功率）",
                     "use_central_mode": "启用中央实体控制（需要中央配置）。勾选后可使用 central_mode 选择实体控制此 VTherm。",
                     "use_main_central_config": "使用额外的中央主配置。勾选后使用中央主配置（室外温度、最小值、最大值、步进等）。",
                     "used_by_controls_central_boiler": "用于中央锅炉。勾选后，此 VTherm 可以控制中央锅炉"
@@ -466,7 +446,8 @@
                     "step_temperature": "设置目标温度的温度步长",
                     "temperature_sensor_entity_id": "室温传感器实体 ID",
                     "last_seen_temperature_sensor_entity_id": "室温传感器最后更新时间实体 ID。应为 datetime 传感器",
-                    "external_temperature_sensor_entity_id": "室外温度传感器实体 ID。如果选择中央配置则不使用"
+                    "external_temperature_sensor_entity_id": "室外温度传感器实体 ID。如果选择中央配置则不使用",
+                    "power_unit": "设备功率消耗单位"
                 }
             },
             "features": {
@@ -500,7 +481,11 @@
                     "on_command_text": "开启命令自定义",
                     "vswitch_on_command": "可选开启命令",
                     "off_command_text": "关闭命令自定义",
-                    "vswitch_off_command": "可选关闭命令"
+                    "vswitch_off_command": "可选关闭命令",
+                    "opening_threshold_degree": "开启阈值度数",
+                    "min_opening_degrees": "最小开度",
+                    "max_opening_degrees": "最大开度",
+                    "max_closing_degree": "最大关闭度"
                 },
                 "data_description": {
                     "underlying_entity_ids": "要控制的设备 - 1 为必填项",
@@ -514,7 +499,11 @@
                     "auto_regulation_use_device_temp": "使用底层设备可能提供的内部温度传感器来加速自调节（大多数情况下不需要）",
                     "inverse_switch_command": "对于带导引线和二极管的开关，可能需要反转命令",
                     "auto_fan_mode": "当需要大量加热/冷却时自动启动风扇",
-                    "on_command_text": "对于 `select` 或 `climate` 类型的底层，您必须自定义命令。"
+                    "on_command_text": "对于 `select` 或 `climate` 类型的底层，您必须自定义命令。",
+                    "opening_threshold_degree": "阀门开度低于此值时应视为关闭（并应用 max_closing_degree）",
+                    "min_opening_degrees": "当超过先前阈值时每个底层设备的开度最小值，以逗号分隔。默认为 0。示例：20,25,30",
+                    "max_opening_degrees": "开度最大值。阀门的开度永远不会超过该值",
+                    "max_closing_degree": "关闭度最大值。阀门永远不会在高于该值时关闭。将其设置为 100 以完全关闭阀门"
                 }
             },
             "tpi": {
@@ -629,6 +618,7 @@
                     "safety_min_on_percent": "启用安全模式的最低功率百分比",
                     "safety_default_on_percent": "安全模式下使用的功率百分比",
                     "repair_incorrect_state": "修复不正确的状态",
+                    "manual_override_duration_min": "手动覆盖持续时间（分钟）",
                     "use_advanced_central_config": "使用中央高级配置"
                 },
                 "data_description": {
@@ -638,6 +628,7 @@
                     "safety_min_on_percent": "安全预设激活的最小加热百分比值。低于此功率百分比时，恒温器将不会进入安全预设状态",
                     "safety_default_on_percent": "安全预设中的默认加热功率百分比值。设置为 0 以在安全预设中关闭加热器",
                     "repair_incorrect_state": "检测到时自动修复底层实体的错误状态。如果底层设备状态与预期状态不匹配，该功能将重新发送所需的命令。",
+                    "manual_override_duration_min": "手动更改温度后，VTherm 将在此时长（分钟）后恢复到之前的预设。0 表示禁用此功能。",
                     "use_advanced_central_config": "勾选使用中央高级配置。取消选中为此 VTherm 使用特定的高级配置"
                 }
             },
@@ -697,46 +688,12 @@
                 "title": "自动 TPI - 配置 - {name}",
                 "description": "自动 TPI 学习的常规设置。",
                 "data": {
-                    "auto_tpi_learning_type": "学习类型",
-                    "auto_tpi_heating_rate": "升温速率（{unit}/h）",
                     "heater_heating_time": "加热时间（分钟）",
-                    "heater_cooling_time": "冷却时间（分钟）",
-                    "auto_tpi_aggressiveness": "激进程度",
-                    "auto_tpi_enable_advanced_settings": "启用高级参数",
                     "auto_tpi_continuous_kext": "持续学习 Kext"
                 },
                 "data_description": {
-                    "auto_tpi_learning_type": "选择“发现”用于初始启动（加权平均，权重 1），或选择“微调”用于持续调整（EWMA，Alpha 0.08）。",
-                    "auto_tpi_heating_rate": "散热器升温能力（{unit}每小时）。保留为 0 以进行自动学习（引导程序）。",
-                    "heater_heating_time": "达到满功率的时间（分钟）",
-                    "heater_cooling_time": "停止后的冷却时间（分钟）\n\n| 类型 | 加热时间 | 冷却时间 |\n| :--- | :--- | :--- |\n| 电暖器 | 5mn | 7mn |\n| 水暖散热器 | 15mn | 20mn |\n| 地暖 | 30mn | 45mn |",
-                    "auto_tpi_aggressiveness": "学习系数的缩减因子 (50-100%)。较低的值会产生更保守的系数并降低超调风险。",
-                    "auto_tpi_enable_advanced_settings": "勾选后可访问参数微调（Alpha、衰减、权重）。",
+                    "heater_heating_time": "达到满功率的时间（分钟）\n\n| 类型 | 加热时间 |\n| :--- | :--- |\n| 电暖器 | 5mn |\n| 水暖散热器 | 15mn |\n| 地暖 | 30mn |",
                     "auto_tpi_continuous_kext": "选中以启用 AutoTPI 会话之外的外部系数 (Kext) 的持续学习。"
-                }
-            },
-            "auto_tpi_avg_settings": {
-                "title": "自动 TPI - 加权平均 - {name}",
-                "description": "加权平均法参数。",
-                "data": {
-                    "auto_tpi_avg_initial_weight": "初始权重"
-                },
-                "data_description": {
-                    "auto_tpi_avg_initial_weight": "平均计算中现有系数的初始权重（典型值为 1-50）。权重越高，学习越慢也越稳定。"
-                }
-            },
-            "auto_tpi_ema_settings": {
-                "title": "Auto TPI - EWMA - {name}",
-                "description": "EWMA 方法的参数。\n\n建议：\n| 场景 | Alpha (ema_alpha) | 衰减率 (ema_decay_rate) |\n| :--- | :--- | :--- |\n| 强力调整 | 0.15 | 0.08 |\n| 精细调节 | 0.08 | 0.12 |",
-                "data": {
-                    "auto_tpi_ema_alpha": "Alpha",
-                    "auto_tpi_ema_decay_rate": "衰减率",
-                    "auto_tpi_continuous_kext_alpha": "连续 Kext Alpha"
-                },
-                "data_description": {
-                    "auto_tpi_ema_alpha": "平滑因子 (0-1)。更高=更快的适应",
-                    "auto_tpi_ema_decay_rate": "Alpha 随时间下降的速率（稳定）",
-                    "auto_tpi_continuous_kext_alpha": "用于连续 Kext 学习的平滑因子 (Alpha)。默认 0.04（大约 3-5 天适应）。"
                 }
             },
             "heating_failure_detection": {
@@ -773,6 +730,7 @@
             "min_opening_degrees_format": "需要逗号分隔的正整数列表。示例：20,25,30",
             "max_opening_degrees_format": "需要一个介于 0 和阀门最大值之间的逗号分隔的正整数列表。示例：80,85,90",
             "min_max_opening_degrees_inconsistent": "对于每个底层设备，max_opening_degrees 必须严格大于 min_opening_degrees。请检查你的配置。",
+            "valve_control_parameters_cardinality_incorrect": "最小和最大开度列表中的值不能多于已配置的阀门数量",
             "vswitch_configuration_incorrect": "命令自定义配置不正确。对于不是 switch 的底层实体，这是必需的，格式必须为 service_name[/attribute:value]。更多信息请参阅 README。"
         },
         "abort": {
@@ -833,16 +791,17 @@
                 "auto_start_stop_fast": "快速检测"
             }
         },
-        "auto_tpi_calculation_method": {
+        "power_unit": {
             "options": {
-                "average": "平均值",
-                "ema": "指数移动平均线 (EMA)"
+                "w": "瓦特 (W)",
+                "kw": "千瓦 (kW)"
             }
         },
-        "auto_tpi_learning_type": {
+        "central_power_unit": {
             "options": {
-                "discovery": "发现",
-                "fine_tuning": "微调"
+                "w": "瓦特 (W)",
+                "kw": "千瓦 (kW)",
+                "auto": "自动 (从传感器自动检测)"
             }
         }
     },
@@ -936,6 +895,10 @@
         }
     },
     "services": {
+        "set_hvac_mode_sleep": {
+            "name": "将 HVAC 模式设为休眠",
+            "description": "将 VTherm 设为季节性休眠。它会显示为关闭；对于采用直接阀门调节的 over_climate 和 over_valve，会发送原始的 100% 阀门开度请求。实际开度仍受已配置的阀门控制和 number 实体限制。"
+        },
         "set_auto_tpi_mode": {
             "name": "设置自动 TPI 模式",
             "description": "启用或禁用自动 TPI 学习模式",
@@ -947,36 +910,6 @@
                 "reinitialise": {
                     "name": "重置学习数据",
                     "description": "启用自动 TPI 模式时重置所有学习数据（默认为 true）"
-                }
-            }
-        },
-        "reset_auto_tpi_capacities": {
-            "name": "重置 Auto TPI 能力",
-            "description": "将学习的最大加热和冷却能力重置为 1.0 °C/h。学习的系数不会重置。"
-        },
-        "auto_tpi_calibrate_capacity": {
-            "name": "Auto TPI 校准能力",
-            "description": "使用实体历史数据的线性回归来校准加热/冷却能力（以°C/小时为单位）。学习的系数不会更新。",
-            "fields": {
-                "start_date": {
-                    "name": "历史开始日期",
-                    "description": "检索历史记录的日期（默认为 30 天前）"
-                },
-                "end_date": {
-                    "name": "历史结束日期",
-                    "description": "检索历史记录的截止日期（默认为现在）"
-                },
-                "hvac_mode": {
-                    "name": "HVAC 模式",
-                    "description": "校准哪种模式（加热或冷却）。"
-                },
-                "save_to_config": {
-                    "name": "保存到配置",
-                    "description": "将计算出的容量应用于自动 TPI 配置。"
-                },
-                "min_power_threshold": {
-                    "name": "最小功率阈值",
-                    "description": "将周期视为饱和的最小功率百分比（默认 95%）。较低的值将包括更多的周期，但可能不太准确。"
                 }
             }
         },
@@ -1041,9 +974,5 @@
             }
         }
     },
-    "exceptions": {
-        "auto_tpi_learning_stopped": {
-            "message": "由于连续 3 次失败，{name} 的自动 TPI 学习已停止。原因：{reason}。请检查您的配置。"
-        }
-    }
+    "exceptions": {}
 }

@@ -13,6 +13,7 @@
   - [Verfügbare Aktionen](#verfügbare-aktionen)
   - [Erweiterte globale Konfiguration](#erweiterte-globale-konfiguration)
   - [Praktische Tipps](#praktische-tipps)
+  - [Dauer der manuellen Übersteuerung](#dauer-der-manuellen-übersteuerung)
   - [Behebung von falschem Gerätezustand](#behebung-von-falschem-gerätezustand)
     - [Warum diese Funktion?](#warum-diese-funktion-1)
     - [Anwendungsfälle](#anwendungsfälle)
@@ -21,6 +22,7 @@
     - [Parameter](#parameter)
     - [Verfügbare Attribute](#verfügbare-attribute-1)
     - [Einschränkungen und Sicherheit](#einschränkungen-und-sicherheit)
+  - [Nächster Schritt](#nächster-schritt)
 
 ## Warum diese Funktion?
 
@@ -65,9 +67,11 @@ Eine besondere Herausforderung stellen batteriebetriebene Sensoren dar, die nur 
 
 Um erweiterte Sicherheitsparameter zu konfigurieren:
 
-1. Öffnen Sie die Konfiguration Ihres _VTherm_
-2. Greifen Sie auf die Parameter der allgemeinen Konfiguration zu
-3. Scrollen Sie nach unten zum Abschnitt "Erweiterte Konfiguration"
+1. Öffnen Sie die Konfiguration Ihres _VTherm_,
+2. Wählen Sie das Menü „Erweiterte Einstellungen“,
+3. Mit einer zentralen Konfiguration ist „Erweiterte zentrale Konfiguration verwenden“ aktiviert und die zentralen Werte werden verwendet: Deaktivieren Sie es, um eigene Werte für dieses _VTherm_ einzugeben.
+
+Ohne zentrale Konfiguration ist das Kästchen deaktiviert, und diese Parameter sind erforderlich, um die Erstellung des _VTherm_ abzuschließen.
 
 Das Formular für erweiterte Konfiguration sieht wie folgt aus:
 
@@ -79,11 +83,11 @@ Das Formular für erweiterte Konfiguration sieht wie folgt aus:
 
 ## Sicherheitsparameter
 
-| Parameter | Beschreibung | Standardwert | Attributname |
-| --- | --- | --- | --- |
-| **Maximale Verzögerung vor Sicherheitsmodus** | Maximal zulässige Verzögerung zwischen zwei Temperaturmessungen, bevor _VTherm_ in den Sicherheitsmodus wechselt. Falls nach dieser Verzögerung keine neue Messung empfangen wird, wird der Sicherheitsmodus aktiviert. | 60 Minuten | `safety_delay_min` |
-| **Minimaler `on_percent`-Schwellenwert für Sicherheit** | Mindestprozentsatz von `on_percent`, unter dem der Sicherheitsmodus nicht aktiviert wird. Dies verhindert die Aktivierung des Sicherheitsmodus, wenn der Heizkörper sehr wenig läuft (`on_percent` niedrig), da kein unmittelbares Überhitzungsrisiko besteht. `0.00` aktiviert immer den Modus, `1.00` deaktiviert ihn vollständig. | 0.5 (50%) | `safety_min_on_percent` |
-| **Standard-`on_percent`-Wert im Sicherheitsmodus** | Die Heizleistung, die verwendet wird, wenn sich der Thermostat im Sicherheitsmodus befindet. `0` stoppt die Heizung vollständig (Gefrierrisiko), `0.1` behält minimale Heizung bei, um Gefrieren bei längerer Sensorausfallzeit zu verhindern. | 0.1 (10%) | `safety_default_on_percent` |
+| Parameter                                               | Beschreibung                                                                                                                                                                                                                                                                                                                         | Standardwert | Attributname                |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ | --------------------------- |
+| **Maximale Verzögerung vor Sicherheitsmodus**           | Maximal zulässige Verzögerung zwischen zwei Temperaturmessungen, bevor _VTherm_ in den Sicherheitsmodus wechselt. Falls nach dieser Verzögerung keine neue Messung empfangen wird, wird der Sicherheitsmodus aktiviert.                                                                                                              | 60 Minuten   | `safety_delay_min`          |
+| **Minimaler `on_percent`-Schwellenwert für Sicherheit** | Mindestprozentsatz von `on_percent`, unter dem der Sicherheitsmodus nicht aktiviert wird. Dies verhindert die Aktivierung des Sicherheitsmodus, wenn der Heizkörper sehr wenig läuft (`on_percent` niedrig), da kein unmittelbares Überhitzungsrisiko besteht. `0.00` aktiviert immer den Modus, `1.00` deaktiviert ihn vollständig. | 0.5 (50%)    | `safety_min_on_percent`     |
+| **Standard-`on_percent`-Wert im Sicherheitsmodus**      | Die Heizleistung, die verwendet wird, wenn sich der Thermostat im Sicherheitsmodus befindet. `0` stoppt die Heizung vollständig (Gefrierrisiko), `0.1` behält minimale Heizung bei, um Gefrieren bei längerer Sensorausfallzeit zu verhindern.                                                                                       | 0.1 (10%)    | `safety_default_on_percent` |
 
 ## Verfügbare Attribute
 
@@ -151,6 +155,16 @@ versatile_thermostat:
 
    ![Sicherheitsmodus](images/safety-mode-icon.png).
 
+## Dauer der manuellen Übersteuerung
+
+Der Parameter **Dauer der manuellen Übersteuerung** (`manual_override_duration_min`, in Minuten) lässt _VTherm_ einige Zeit nach einer manuellen Änderung der Zieltemperatur automatisch zur vorherigen Voreinstellung zurückkehren. Er wird in der zentralen Konfiguration definiert und kann in der eigenen erweiterten Konfiguration jedes _VTherm_ überschrieben werden.
+
+| Parameter                             | Beschreibung                                                                                                                                           | Standardwert |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
+| **Dauer der manuellen Übersteuerung** | Dauer in Minuten, nach der eine manuelle Temperaturänderung zugunsten der vorherigen Voreinstellung zurückgenommen wird. `0` deaktiviert die Funktion. | 0            |
+
+Siehe [manuelle Übersteuerung mit automatischer Rückkehr](feature-timed-preset.md#manuelle-übersteuerung-mit-automatischer-rückkehr) für das genaue Verhalten.
+
 ## Behebung von falschem Gerätezustand
 
 ### Warum diese Funktion?
@@ -184,20 +198,21 @@ Bei jedem Thermostat-Regelzyklus führt die Funktion folgende Schritte durch:
 4. **Zählt Versuche**: die Anzahl der Reparaturen wird begrenzt, um Endlosschleifen zu vermeiden
 5. **Steuert die Aktivierungsverzögerung**: die Funktion wird nur nach einer Mindestverzögerung aktiviert, damit die Geräte ihre Initialisierung abschließen können
 
+Jedes zugrunde liegende Gerät wird erst geprüft, wenn seit dem letzten erfolgreich an dieses Objekt gesendeten Befehl mindestens 10 Sekunden vergangen sind. Die Prüfung erfolgt im nächsten regulären Regelzyklus; häufige Befehle, einschließlich Keep-alive, können sie unbegrenzt verschieben.
+
 ### Konfiguration
 
 Diese Funktion wird in der _VTherm_-Konfigurationsoberfläche konfiguriert:
 
-1. Öffnen Sie Ihre _VTherm_-Konfiguration
-2. Greifen Sie auf die Parameter der allgemeinen Konfiguration zu
-3. Scrollen Sie nach unten zum Abschnitt "Erweiterte Konfiguration"
-4. Aktivieren Sie die Option **"Falschen Gerätezustand reparieren"**
+1. Öffnen Sie die Konfiguration Ihres _VTherm_,
+2. Wählen Sie das Menü „Erweiterte Einstellungen“ und deaktivieren Sie „Erweiterte zentrale Konfiguration verwenden“ (oder aktivieren Sie die Option in der zentralen Konfiguration),
+3. Aktivieren Sie die Option **"Falschen Gerätezustand reparieren"**
 
 ### Parameter
 
-| Parameter | Beschreibung | Standardwert |
-| --- | --- | --- |
-| **Falschen Status reparieren** | Aktiviert oder deaktiviert die automatische Erkennung und Reparatur von Zustandsabweichungen. Wenn aktiviert, wird bei jeder erkannten Abweichung der Befehl erneut gesendet. | Deaktiviert |
+| Parameter                      | Beschreibung                                                                                                                     | Standardwert |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| **Falschen Status reparieren** | Aktiviert oder deaktiviert die automatische Erkennung und Reparatur von Zustandsabweichungen, für die eine Prüfung zulässig ist. | Deaktiviert  |
 
 > ![Tipp](images/tips.png) _*Interne Systemparameter*_
 >
@@ -244,3 +259,13 @@ Der Zähler `consecutive_repair_count` ermöglicht es Ihnen:
 6. **Zähler zurücksetzen**: Der Zähler wird automatisch zurückgesetzt, sobald die Geräte den korrekten Zustand wieder erreichen, was neue Versuche bei intermittierenden Problemen ermöglicht.
 
 7. **Regelmäßige Wiederholung**: Nach 5 fehlgeschlagenen Reparaturversuchen wird die Reparatur unterbrochen, um Endlosschleifen zu vermeiden. Sie wird nach 10 Zyklen ohne Reparatur wiederaufgenommen und ermöglicht neue Versuche bei intermittierenden Problemen.
+
+## Nächster Schritt
+
+Klicken Sie im Konfigurationsmenü auf „Alles erledigt“: Ihr _VTherm_ ist einsatzbereit.
+
+Weiterführende Themen:
+
+- die UI-Karte und einen Zeitplaner installieren, vorgestellt in [Einige unverzichtbare Ergänzungen](additions.md),
+- die weiteren Funktionen im [Inhalt der Dokumentation](presentation.md#inhalt-der-dokumentation) entdecken,
+- bei Problemen die [Störungsbeseitigung](troubleshooting.md) lesen.

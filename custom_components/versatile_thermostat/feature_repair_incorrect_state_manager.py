@@ -3,13 +3,14 @@
 """Implements the Repair Incorrect State feature as a Feature Manager"""
 
 from typing import Any
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from homeassistant.core import HomeAssistant
 
 from .const import (
     CONF_REPAIR_INCORRECT_STATE,
     DEFAULT_REPAIR_INCORRECT_STATE,
+    REPAIR_COMMAND_GRACE_SEC,
     REPAIR_MAX_ATTEMPTS,
     REPAIR_MIN_DELAY_AFTER_INIT_SEC,
     overrides,
@@ -28,8 +29,9 @@ class FeatureRepairIncorrectStateManager(BaseFeatureManager):
     On each control heating cycle, if the feature is enabled, it compares
     the desired state (should_device_be_active) with the actual state
     (is_device_active) for each underlying entity. If they differ, it
-    re-emits the desired command. The number of consecutive repairs is
-    capped at REPAIR_MAX_ATTEMPTS to prevent infinite loops.
+    re-emits the desired command. After REPAIR_MAX_ATTEMPTS consecutive
+    repairs, repairs are paused for REPAIR_MAX_ATTEMPTS - 1 cycles and then
+    retried, to prevent infinite loops.
 
     The feature only activates at least REPAIR_MIN_DELAY_AFTER_INIT_SEC
     seconds after VTherm has become fully operational (is_ready).
@@ -38,6 +40,7 @@ class FeatureRepairIncorrectStateManager(BaseFeatureManager):
     unrecorded_attributes = frozenset(
         {
             "is_repair_incorrect_state_configured",
+            "repair_incorrect_state_manager",
         }
     )
 
@@ -104,26 +107,36 @@ class FeatureRepairIncorrectStateManager(BaseFeatureManager):
         if elapsed < REPAIR_MIN_DELAY_AFTER_INIT_SEC:
             return False
 
-        # Stop if the maximum consecutive repair count is reached
+        # Pause repairs if the maximum consecutive repair count is reached.
+        # The pause lasts REPAIR_MAX_ATTEMPTS - 1 cycles, then repairs are retried.
         if self._consecutive_repair_count >= REPAIR_MAX_ATTEMPTS:
-            _LOGGER.error(
-                "%s - RepairIncorrectStateManager: maximum repair attempts (%d) " "reached. Stopped attempting repairs to avoid infinite loop.",
-                self._vtherm.name,
-                REPAIR_MAX_ATTEMPTS,
-            )
             self._consecutive_repair_count += 1
             if self._consecutive_repair_count >= 2 * REPAIR_MAX_ATTEMPTS:
                 _LOGGER.info(
-                    "%s - RepairIncorrectStateManager: consecutive repair count has doubled the max attempts, resetting the counter to allow new repair attempts.",
+                    "%s - RepairIncorrectStateManager: repair pause is over, resetting the counter and retrying repairs.",
                     self._vtherm.name,
                 )
                 self._consecutive_repair_count = 0
             else:
+                _LOGGER.error(
+                    "%s - RepairIncorrectStateManager: maximum consecutive repair attempts (%d) reached. Repairs are paused (skipped cycle %d/%d) and will be retried afterwards.",
+                    self._vtherm.name,
+                    REPAIR_MAX_ATTEMPTS,
+                    self._consecutive_repair_count - REPAIR_MAX_ATTEMPTS,
+                    REPAIR_MAX_ATTEMPTS - 1,
+                )
                 return False
 
         repaired = False
         # build a list of underlying to repair as the vtherm.underlyings concatened to the list of vtherm.underlyings_valve_regulation if it exists
         for underlying in self._vtherm.all_underlying_entities:
+            if self._vtherm.now < underlying.last_command_sent_datetime + timedelta(seconds=REPAIR_COMMAND_GRACE_SEC):
+                _LOGGER.debug(
+                    "%s - RepairIncorrectStateManager: skipping underlying %s due to grace period",
+                    self,
+                    underlying.entity_id,
+                )
+                continue
             _LOGGER.debug("%s - RepairIncorrectStateManager: checking underlying %s for state discrepancies", self, underlying.entity_id)
             repaired_this = await underlying.check_and_repair()
             if repaired_this:

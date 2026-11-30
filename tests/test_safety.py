@@ -97,6 +97,63 @@ async def test_safety_feature_manager_post_init(
         assert custom_attributes["safety_manager"].get("safety_default_on_percent", None) == safety_default_on_percent or DEFAULT_SAFETY_DEFAULT_ON_PERCENT
 
 
+async def test_safety_manager_clears_proportional_override_when_requested_off(
+    hass: HomeAssistant,
+):
+    """Clear the proportional safety override when OFF forces safety inactive."""
+    fake_vtherm = MagicMock(spec=BaseThermostat)
+    type(fake_vtherm).name = PropertyMock(return_value="the name")
+    fake_vtherm.has_prop = True
+    fake_vtherm.unset_safety = MagicMock()
+    fake_vtherm.requested_state.hvac_mode = VThermHvacMode_OFF
+
+    safety_manager = FeatureSafetyManager(fake_vtherm, hass)
+    safety_manager.post_init(
+        {
+            CONF_SAFETY_DELAY_MIN: 10,
+            CONF_SAFETY_MIN_ON_PERCENT: 0.5,
+            CONF_SAFETY_DEFAULT_ON_PERCENT: 0.1,
+        }
+    )
+    safety_manager._safety_state = STATE_ON
+
+    await safety_manager.refresh_state()
+
+    assert safety_manager.safety_state is STATE_OFF
+    fake_vtherm.unset_safety.assert_called_once_with()
+
+
+@pytest.mark.parametrize("expected_lingering_tasks", [True])
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_service_set_safety_with_delay_only(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    fake_underlying_switch: MockSwitch,
+):
+    """Test that the optional safety service fields can be omitted."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverSwitchMockName",
+        unique_id="uniqueId",
+        data=dict(FULL_SWITCH_CONFIG),
+    )
+    entity: ThermostatOverSwitch = await create_thermostat(hass, entry, "climate.theoverswitchmockname")
+
+    previous_min_on_percent = entity.safety_manager.safety_min_on_percent
+    previous_default_on_percent = entity.safety_manager.safety_default_on_percent
+
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_SAFETY,
+        {"entity_id": entity.entity_id, "delay_min": 30},
+        blocking=True,
+    )
+
+    assert entity.safety_manager.safety_delay_min == 30
+    assert entity.safety_manager.safety_min_on_percent == previous_min_on_percent
+    assert entity.safety_manager.safety_default_on_percent == previous_default_on_percent
+
+
 @pytest.mark.parametrize("expected_lingering_tasks", [True])
 @pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_security_feature(
@@ -202,6 +259,7 @@ async def test_security_feature(
 
         assert entity.safety_state is STATE_ON
         assert entity.preset_mode == VThermPreset.SAFETY
+        assert entity.requested_state.preset == VThermPreset.COMFORT
         # assert entity._saved_preset_mode == VThermPreset.COMFORT
         assert entity.on_percent == 0.1
         assert entity._prop_algorithm.calculated_on_percent == 0.9
@@ -254,6 +312,7 @@ async def test_security_feature(
         assert entity._prop_algorithm.calculated_on_percent == 1
         # assert entity._saved_preset_mode == VThermPreset.BOOST
         assert entity.preset_mode is VThermPreset.SAFETY
+        assert entity.requested_state.preset == VThermPreset.BOOST
         assert entity.target_temperature == 19  # Boost
 
     # 5. resolve the datetime issue
@@ -273,6 +332,7 @@ async def test_security_feature(
         assert entity.safety_manager.is_safety_detected is False
 
         assert entity.preset_mode == VThermPreset.BOOST
+        assert entity.requested_state.preset == VThermPreset.BOOST
         assert entity.target_temperature == 19  # Boost
         assert entity.on_percent == 1.0
         assert entity._prop_algorithm.calculated_on_percent == 1.0
@@ -536,7 +596,10 @@ async def test_security_over_climate(
         await wait_for_local_condition(lambda: entity.is_ready)
 
         # Even if the underlying is HEATING it will be off at startup
-        await wait_for_local_condition(lambda: entity.vtherm_hvac_mode is VThermHvacMode_OFF)
+        await wait_for_local_condition(
+            lambda: entity.vtherm_hvac_mode is VThermHvacMode_OFF
+            and entity.hvac_action is HVACAction.OFF
+        )
         assert entity.hvac_action is HVACAction.OFF
         assert fake_underlying_climate.hvac_mode == HVACMode.OFF
         assert fake_underlying_climate.hvac_action == HVACAction.OFF
@@ -569,12 +632,8 @@ async def test_security_over_climate(
         # Force safety mode
         assert entity._last_ext_temperature_measure is not None
         assert entity._last_temperature_measure is not None
-        assert (
-            entity._last_temperature_measure.astimezone(tz) - now
-        ).total_seconds() < 1
-        assert (
-            entity._last_ext_temperature_measure.astimezone(tz) - now
-        ).total_seconds() < 1
+        assert entity._last_temperature_measure.astimezone(tz) >= now
+        assert entity._last_ext_temperature_measure.astimezone(tz) >= now
 
         # Tries to turns on the Thermostat
         await entity.async_set_hvac_mode(VThermHvacMode_HEAT)

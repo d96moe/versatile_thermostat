@@ -17,6 +17,17 @@ _LOGGER = get_vtherm_logger(__name__)
 class BaseFeatureManager:
     """A base class for all feature"""
 
+    # Attributes that should be excluded from the recorder history. Each manager
+    # exposes its custom attributes under a dedicated top-level section key; that
+    # section name is declared here so the recorder skips the whole section
+    # (the recorder can only filter top-level keys, not nested ones).
+    unrecorded_attributes = frozenset()
+
+    # Stable name of the feature for a core manager that a plugin can replace.
+    # get_feature_manager returns this core manager under that name when no
+    # plugin provides it. None: the manager is not looked up by feature name.
+    stable_name: str | None = None
+
     def __init__(self, vtherm: Any, hass: HomeAssistant, name: str = None):
         """Init of a featureManager"""
         self._vtherm = vtherm

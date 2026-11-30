@@ -10,13 +10,11 @@
 # Fixtures that are defined in conftest.py are available across all tests. You can also
 # define fixtures within a particular test file to scope them locally.
 #
-# pytest_homeassistant_custom_component provides some fixtures that are provided by
-# Home Assistant core. You can find those fixture definitions here:
-# https://github.com/MatthewFlamm/pytest-homeassistant-custom-component/blob/master/pytest_homeassistant_custom_component/common.py
+# pytest-homeassistant provides fixtures and helpers for Home Assistant tests.
 #
 # See here for more info: https://docs.pytest.org/en/latest/fixture.html (note that
 # pytest includes fixtures OOB which you can use as defined on this page)
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 import pytest
 # https://github.com/miketheman/pytest-socket/pull/275
@@ -41,24 +39,35 @@ from custom_components.versatile_thermostat.vtherm_hvac_mode import *
 
 from .commons import *
 
+
+def pytest_addoption(parser):
+    """Make expensive scientific validation an explicit local choice."""
+    parser.addoption(
+        "--run-scientific",
+        action="store_true",
+        default=False,
+        help="run scientific validation tests skipped by default",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    """Keep scientific tests collected but skipped in the default CI run."""
+    if config.getoption("--run-scientific"):
+        return
+    skip_scientific = pytest.mark.skip(
+        reason="scientific validation: opt in locally with --run-scientific"
+    )
+    for item in items:
+        if item.get_closest_marker("scientific"):
+            item.add_marker(skip_scientific)
+
+
 # ...
 def pytest_runtest_setup():
     """setup tests"""
     socket_allow_hosts(
         allowed=["localhost", "127.0.0.1", "::1"], allow_unix_socket=True
     )
-
-
-pytest_plugins = "pytest_homeassistant_custom_component"  # pylint: disable=invalid-name
-
-# This fixture enables loading custom integrations in all tests.
-# Remove to enable selective use of this fixture
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(
-    enable_custom_integrations,
-):  # pylint: disable=unused-argument
-    """Enable all integration in tests"""
-    yield
 
 
 # This fixture is used to prevent HomeAssistant from attempting to create and dismiss persistent
@@ -95,11 +104,13 @@ def skip_validate_input_fixture():
 
 @pytest.fixture(name="skip_hass_states_get")
 def skip_hass_states_get_fixture():
-    """Skip the get state in HomeAssistant by returning a mock State object"""
-    mock_state = MagicMock(spec=State)
-    mock_state.state = "20"
-    mock_state.attributes = {"max": 100, "min": 0}
-    with patch.object(StateMachine, "get", return_value=mock_state):
+    """Skip state lookup in Home Assistant by returning a fixed State object."""
+    state = State(
+        "sensor.mock_state",
+        "20",
+        attributes={"max": 100, "min": 0},
+    )
+    with patch.object(StateMachine, "get", return_value=state):
         yield
 
 

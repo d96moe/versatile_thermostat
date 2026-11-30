@@ -13,6 +13,8 @@ from .const import (
     HVAC_OFF_REASON_AUTO_START_STOP,
     HVAC_OFF_REASON_SLEEP_MODE,
     HVAC_OFF_REASON_CENTRAL_MODE,
+    HVAC_OFF_REASON_INHIBITION,
+    AUTO_START_STOP_HVAC_MODE_REASONS,
     CONF_WINDOW_ECO_TEMP,
     CONF_WINDOW_FAN_ONLY,
     CONF_WINDOW_FROST_TEMP,
@@ -87,7 +89,8 @@ class StateManager:
     async def calculate_current_hvac_mode(self, vtherm: "BaseThermostat") -> bool:
         """Calculate and update the current HVAC mode from the given base_thermostat.
 
-        - check if safety manager is detected has an impact on hvac_mode
+        - check if the VTherm is inhibited (always OFF, issue #2087)
+        - if not check if central mode or safety manager has an impact on hvac_mode
         - if not check if window manager has an impact on hvac_mode
         - if not check if auto start/stop manager has an impact on hvac_mode
         - else set hvac_mode to requested_state.hvac_mode
@@ -108,17 +111,35 @@ class StateManager:
         # overpowering never change the hvac_mode
         # if vtherm.power_manager.is_overpowering_detected:
 
-        # First check safety
-        if vtherm.last_central_mode == CENTRAL_MODE_STOPPED:
+        # A window with the eco / frost action only changes the target temperature:
+        # the following constraints and the requested hvac mode still apply
+        window_temperature_only = (
+            vtherm.window_manager.is_window_detected
+            and self._requested_state.hvac_mode != VThermHvacMode_OFF
+            and vtherm.window_manager.window_action in (CONF_WINDOW_ECO_TEMP, CONF_WINDOW_FROST_TEMP)
+        )
+
+        # Issue #2087 - first check if an inhibition plugin withdraws the control: it overrides
+        # the VTherm behavior, so its reason wins over central mode and safety (all are OFF)
+        if getattr(vtherm, "is_inhibited", False) is True:
+            self._current_state.set_hvac_mode(VThermHvacMode_OFF)
+            vtherm.set_hvac_off_reason(HVAC_OFF_REASON_INHIBITION)
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_INHIBITION)
+
+        # then check central mode and safety
+        elif vtherm.last_central_mode == CENTRAL_MODE_STOPPED:
             self._current_state.set_hvac_mode(VThermHvacMode_OFF)
             vtherm.set_hvac_off_reason(HVAC_OFF_REASON_CENTRAL_MODE)
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_CENTRAL_MODE)
 
         elif vtherm.safety_manager.is_safety_detected and (vtherm.is_over_climate or vtherm.safety_manager.safety_default_on_percent <= 0.0):
             self._current_state.set_hvac_mode(VThermHvacMode_OFF)
             vtherm.set_hvac_off_reason(HVAC_OFF_REASON_SAFETY)
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_SAFETY)
 
         # then check if window is open
-        elif vtherm.window_manager.is_window_detected and self._requested_state.hvac_mode != VThermHvacMode_OFF:
+        elif vtherm.window_manager.is_window_detected and self._requested_state.hvac_mode != VThermHvacMode_OFF and not window_temperature_only:
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_WINDOW_DETECTION)
             if vtherm.window_manager.window_action == CONF_WINDOW_FAN_ONLY and VThermHvacMode_FAN_ONLY in vtherm.vtherm_hvac_modes:
                 self._current_state.set_hvac_mode(VThermHvacMode_FAN_ONLY)
             elif vtherm.window_manager.window_action == CONF_WINDOW_TURN_OFF or (
@@ -128,10 +149,17 @@ class StateManager:
                 vtherm.set_hvac_off_reason(HVAC_OFF_REASON_WINDOW_DETECTION)
 
         elif vtherm.auto_start_stop_manager and vtherm.auto_start_stop_manager.is_auto_stop_detected and self._requested_state.hvac_mode != VThermHvacMode_OFF:
-            self._current_state.set_hvac_mode(VThermHvacMode_OFF)
-            vtherm.set_hvac_off_reason(HVAC_OFF_REASON_AUTO_START_STOP)
+            stop_mode = vtherm.auto_start_stop_manager.stop_mode
+            if stop_mode != VThermHvacMode_OFF and stop_mode in vtherm.vtherm_hvac_modes:
+                self._current_state.set_hvac_mode(stop_mode)
+                vtherm.set_hvac_mode_reason(AUTO_START_STOP_HVAC_MODE_REASONS.get(str(stop_mode), HVAC_OFF_REASON_AUTO_START_STOP))
+            else:
+                self._current_state.set_hvac_mode(VThermHvacMode_OFF)
+                vtherm.set_hvac_off_reason(HVAC_OFF_REASON_AUTO_START_STOP)
+                vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_AUTO_START_STOP)
 
         elif vtherm.last_central_mode == CENTRAL_MODE_COOL_ONLY and self._requested_state.hvac_mode != VThermHvacMode_OFF:
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_CENTRAL_MODE)
             if VThermHvacMode_COOL in vtherm.vtherm_hvac_modes:
                 self._current_state.set_hvac_mode(VThermHvacMode_COOL)
             else:
@@ -139,6 +167,7 @@ class StateManager:
                 self._current_state.set_hvac_mode(VThermHvacMode_OFF)
 
         elif vtherm.last_central_mode == CENTRAL_MODE_HEAT_ONLY and self._requested_state.hvac_mode != VThermHvacMode_OFF:
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_CENTRAL_MODE)
             if VThermHvacMode_HEAT in vtherm.vtherm_hvac_modes:
                 self._current_state.set_hvac_mode(VThermHvacMode_HEAT)
             else:
@@ -146,6 +175,7 @@ class StateManager:
                 self._current_state.set_hvac_mode(VThermHvacMode_OFF)
 
         elif vtherm.last_central_mode == CENTRAL_MODE_FROST_PROTECTION and self._requested_state.hvac_mode != VThermHvacMode_OFF:
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_CENTRAL_MODE)
             preset_modes = vtherm.vtherm_preset_modes
             if preset_modes is None or VThermPreset.FROST not in preset_modes or VThermHvacMode_HEAT not in vtherm.vtherm_hvac_modes:
                 self._current_state.set_hvac_mode(VThermHvacMode_OFF)
@@ -157,7 +187,11 @@ class StateManager:
         else:
             if self._current_state.hvac_mode == VThermHvacMode_OFF and self._requested_state.hvac_mode == VThermHvacMode_OFF:
                 _LOGGER.info("%s - already in OFF. Change the reason to MANUAL", vtherm)
-                vtherm.set_hvac_off_reason(HVAC_OFF_REASON_MANUAL if not vtherm.is_sleeping else HVAC_OFF_REASON_SLEEP_MODE)
+                reason = HVAC_OFF_REASON_MANUAL if not vtherm.is_sleeping else HVAC_OFF_REASON_SLEEP_MODE
+                vtherm.set_hvac_off_reason(reason)
+                vtherm.set_hvac_mode_reason(reason)
+            else:
+                vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_WINDOW_DETECTION if window_temperature_only else None)
 
             self._current_state.set_hvac_mode(self._requested_state.hvac_mode)
 
@@ -166,6 +200,7 @@ class StateManager:
             vtherm.set_hvac_off_reason(None)
         elif self._current_state.hvac_mode == VThermHvacMode_SLEEP:
             vtherm.set_hvac_off_reason(HVAC_OFF_REASON_SLEEP_MODE)
+            vtherm.set_hvac_mode_reason(HVAC_OFF_REASON_SLEEP_MODE)
 
         return self._current_state.is_hvac_mode_changed
 

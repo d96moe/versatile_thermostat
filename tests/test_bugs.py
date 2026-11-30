@@ -10,6 +10,7 @@ import logging
 
 from homeassistant.const import STATE_ON, STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from homeassistant.components.climate import (
     DOMAIN as CLIMATE_DOMAIN,
     SERVICE_SET_HVAC_MODE,
@@ -33,6 +34,7 @@ from custom_components.versatile_thermostat.thermostat_switch import (
 from custom_components.versatile_thermostat.cycle_scheduler import CycleScheduler
 
 from .commons import *
+from .test_cycle_scheduler import make_underlying
 
 
 logging.getLogger().setLevel(logging.DEBUG)
@@ -425,6 +427,9 @@ async def test_bug_407(
     ):
         now = now + timedelta(seconds=30)
         VersatileThermostatAPI.get_vtherm_api()._set_now(now)
+
+        # The heater is stopped by VTherm (as in the OFF part of a cycle): its last command is OFF too
+        await entity.underlying_entities[0].turn_off()
 
         # change preset to Comfort
         await entity.async_set_preset_mode(VThermPreset.COMFORT)
@@ -834,16 +839,7 @@ async def test_bug_1777(mock_call_later, hass):
     fake_thermostat.minimal_activation_delay = 0
     fake_thermostat.minimal_deactivation_delay = 0
 
-    under = MagicMock()
-    async def turn_on_side_effect():
-        under.is_device_active = True
-
-    async def turn_off_side_effect():
-        under.is_device_active = False
-
-    under.turn_on = AsyncMock(side_effect=turn_on_side_effect)
-    under.turn_off = AsyncMock(side_effect=turn_off_side_effect)
-    under.is_device_active = False
+    under = make_underlying()
     under._should_be_on = False
     under._on_time_sec = 0
     under._off_time_sec = 0
@@ -952,17 +948,7 @@ async def test_bug_1921_keep_active_cycle_when_next_repeat_becomes_zero(mock_cal
     fake_thermostat.minimal_activation_delay = 480
     fake_thermostat.minimal_deactivation_delay = 480
 
-    under = MagicMock()
-
-    async def turn_on_side_effect():
-        under.is_device_active = True
-
-    async def turn_off_side_effect():
-        under.is_device_active = False
-
-    under.turn_on = AsyncMock(side_effect=turn_on_side_effect)
-    under.turn_off = AsyncMock(side_effect=turn_off_side_effect)
-    under.is_device_active = False
+    under = make_underlying()
     under._should_be_on = False
     under._on_time_sec = 0
     under._off_time_sec = 0
@@ -1340,3 +1326,205 @@ async def test_bug_1947(hass: HomeAssistant, skip_hass_states_is_state):
     assert vtherm.hvac_off_reason is None
     assert fake_underlying_climate.hvac_mode == VThermHvacMode_HEAT
     assert fake_underlying_climate.target_temperature == 21.0
+
+
+@pytest.mark.parametrize(
+    "supported_features",
+    [
+        # The bug: a restored / rehydrated underlying state carries
+        # `supported_features` as a plain int (this is how Home Assistant stores
+        # it for restored states). `EnumMember in <int>` used to raise TypeError.
+        int(ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE),
+        # The healthy case: a live state carries the ClimateEntityFeature IntFlag.
+        ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE,
+    ],
+    ids=["plain_int_restored_state", "intflag_live_state"],
+)
+async def test_bug_2003(hass: HomeAssistant, supported_features):
+    """Bug #2003 - UnderlyingClimate.set_temperature() must not crash when the
+    underlying entity's `supported_features` state attribute is a plain int.
+
+    Home Assistant stores `supported_features` as a plain int for restored states
+    (e.g. right after the underlying entity comes back from `unavailable` or its
+    integration is reloaded). The previous code used
+    `ClimateEntityFeature.X in self.supported_features`, which raises
+    `TypeError: argument of type 'int' is not a container or iterable` for a plain
+    int. The fix uses a bitwise test, which works for both a plain int and a
+    ClimateEntityFeature IntFlag.
+    """
+
+    thermostat = MagicMock()
+
+    under = UnderlyingClimate(hass=hass, thermostat=thermostat, climate_entity_id="climate.test")
+
+    # Reproduce the underlying state: `supported_features` of the parametrized type,
+    # plus min/max so clamp_sent_value() works.
+    under_state = State(
+        "climate.test",
+        HVACMode.COOL,
+        attributes={
+            "supported_features": supported_features,
+            "min_temp": 7.0,
+            "max_temp": 35.0,
+            "temperature": 20.0,
+        },
+    )
+    under.state_manager.get_state = MagicMock(return_value=under_state)
+
+    # Capture the underlying service call instead of really issuing it.
+    under.hass_services_async_call = AsyncMock()
+
+    with patch.object(type(under), "is_initialized", new_callable=PropertyMock, return_value=True):
+        # Must not raise (it used to raise TypeError for the plain-int case).
+        await under.set_temperature(20.0, 35.0, 7.0)
+
+    # The setpoint was delivered to the underlying climate entity.
+    assert under.hass_services_async_call.await_count == 1
+    call_args = under.hass_services_async_call.await_args
+    assert call_args.args[0] == CLIMATE_DOMAIN
+    assert call_args.args[1] == SERVICE_SET_TEMPERATURE
+    sent_data = call_args.args[2]
+    # TARGET_TEMPERATURE is supported -> the "temperature" key is sent.
+    assert sent_data["temperature"] == 20.0
+    # TARGET_TEMPERATURE_RANGE is NOT supported -> the range keys are absent.
+    assert "target_temp_high" not in sent_data
+    assert "target_temp_low" not in sent_data
+
+
+@pytest.mark.parametrize(
+    "min_temp, max_temp, step, sent, expected",
+    [
+        (7.0, 30.0, 0.5, 20.8, 21.0),
+        (7.0, 30.0, 0.5, 20.2, 20.0),
+        (20.2, 30.0, 0.5, 20.9, 20.7),
+        (7.0, 30.0, 1.0, 20.6, 21.0),
+        (None, 30.0, 0.5, 20.8, 21.0),
+        (7.0, 30.0, None, 20.8, 20.8),
+        (7.0, 30.0, 0.5, 30.8, 30.0),
+        (7.0, 30.0, 0.5, 6.8, 7.0),
+        (20.2, 30.0, 0.5, 30.1, 29.7),
+        (None, 30.2, 0.5, 30.8, 30.0),
+        (7.0, None, 0.5, 20.8, 21.0),
+        (7.0, 30.0, 0.0, 20.8, 20.8),
+        (7.0, 30.0, -0.5, 20.8, 20.8),
+        (7.0, 30.0, float("nan"), 20.8, 20.8),
+        (7.0, 30.0, float("inf"), 20.8, 20.8),
+    ],
+    ids=[
+        "issue-2260_daikin_half_degree",
+        "issue-2260_half_degree_lower_side",
+        "issue-2260_offset_grid_min_20p2",
+        "issue-2260_integer_step_haier",
+        "issue-2260_no_min_temp",
+        "issue-2260_no_step_regression",
+        "issue-2260_above_max",
+        "issue-2260_below_min",
+        "issue-2260_offset_grid_upper_bound",
+        "issue-2260_only_max_temp",
+        "issue-2260_only_min_temp",
+        "issue-2260_zero_step",
+        "issue-2260_negative_step",
+        "issue-2260_nan_step",
+        "issue-2260_infinite_step",
+    ],
+)
+async def test_bug_2260(hass: HomeAssistant, min_temp, max_temp, step, sent, expected):
+    """Bug #2260 - sent temperatures must respect the device's step and bounds."""
+
+    thermostat = MagicMock()
+    under = UnderlyingClimate(
+        hass=hass,
+        thermostat=thermostat,
+        climate_entity_id="climate.test",
+    )
+
+    under_state = State(
+        "climate.test",
+        HVACMode.HEAT,
+        attributes={
+            "supported_features": ClimateEntityFeature.TARGET_TEMPERATURE,
+            "temperature": 20.0,
+            **({"min_temp": min_temp} if min_temp is not None else {}),
+            **({"max_temp": max_temp} if max_temp is not None else {}),
+            **({"target_temp_step": step} if step is not None else {}),
+        },
+    )
+    under.state_manager.get_state = MagicMock(return_value=under_state)
+    under.hass_services_async_call = AsyncMock()
+
+    with patch.object(type(under), "is_initialized", new_callable=PropertyMock, return_value=True):
+        assert under.clamp_sent_value(sent) == expected
+        assert under.clamp_sent_value(expected) == expected
+        await under.set_temperature(sent, 35.0, 7.0)
+
+    assert under.last_sent_temperature == expected
+    assert under.hass_services_async_call.await_count == 1
+    sent_data = under.hass_services_async_call.await_args.args[2]
+    assert sent_data[ATTR_TEMPERATURE] == expected
+
+
+@pytest.mark.parametrize(
+    "unit_system_name, step, expected_precision, target_temp",
+    [
+        ("US_CUSTOMARY", 0.5, 0.5, 68.5),
+        ("US_CUSTOMARY", 0.1, 0.1, 68.3),
+        ("US_CUSTOMARY", 1.0, 1.0, 68.0),
+        ("METRIC", 0.5, 0.1, 20.5),
+    ],
+)
+@pytest.mark.parametrize("expected_lingering_tasks", [True])
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_fahrenheit_precision_matches_step(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+    fake_underlying_switch: MockSwitch,
+    unit_system_name: str,
+    step: float,
+    expected_precision: float,
+    target_temp: float,
+):
+    """Test that precision in Fahrenheit matches the configured target temperature step."""
+    hass.config.units = US_CUSTOMARY_SYSTEM if unit_system_name == "US_CUSTOMARY" else METRIC_SYSTEM
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverSwitchMockName",
+        unique_id="uniqueId",
+        data={
+            CONF_NAME: "TheOverSwitchMockName",
+            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_SWITCH,
+            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
+            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
+            CONF_CYCLE_MIN: 5,
+            CONF_TEMP_MIN: 45 if unit_system_name == "US_CUSTOMARY" else 7,
+            CONF_TEMP_MAX: 95 if unit_system_name == "US_CUSTOMARY" else 35,
+            CONF_STEP_TEMPERATURE: step,
+            CONF_USE_WINDOW_FEATURE: False,
+            CONF_USE_MOTION_FEATURE: False,
+            CONF_USE_POWER_FEATURE: False,
+            CONF_USE_PRESENCE_FEATURE: False,
+            CONF_UNDERLYING_LIST: ["switch.mock_switch"],
+            CONF_PROP_FUNCTION: PROPORTIONAL_FUNCTION_TPI,
+            CONF_TPI_COEF_INT: 0.3,
+            CONF_TPI_COEF_EXT: 0.01,
+            CONF_MINIMAL_ACTIVATION_DELAY: 30,
+            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
+            CONF_SAFETY_DELAY_MIN: 5,
+            CONF_SAFETY_MIN_ON_PERCENT: 0.0,
+            CONF_SAFETY_DEFAULT_ON_PERCENT: 0.0,
+            CONF_DEVICE_POWER: 200,
+        },
+    )
+
+    entity: BaseThermostat = await create_thermostat(hass, entry, "climate.theoverswitchmockname")
+    assert entity
+    assert entity.precision == expected_precision
+    assert entity.target_temperature_step == step
+
+    await entity.async_set_temperature(temperature=target_temp)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity.entity_id)
+    assert state is not None
+    assert state.attributes["temperature"] == target_temp

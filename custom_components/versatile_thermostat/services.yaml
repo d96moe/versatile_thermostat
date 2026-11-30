@@ -113,7 +113,7 @@ set_auto_regulation_mode:
 
 set_auto_fan_mode:
     name: Set Auto Fan mode
-    description: Change the mode of auto-fan (only for VTherm over climate)
+    description: Deprecated when using the vtherm_auto_fan_extended plugin. Without the plugin, legacy core behavior is kept.
     target:
         entity:
             integration: versatile_thermostat
@@ -135,7 +135,7 @@ set_auto_fan_mode:
 
 set_hvac_mode_sleep:
     name: Set HVAC Mode to Sleep
-    description: Turns a VTherm climate into seasonal sleep - OFF with valve 100% open (only for VTherm over climate with valve regulation).
+    description: Sets a VTherm to seasonal sleep. It is shown as off and, for over_climate with direct valve regulation and over_valve, sends a raw 100% valve-opening request. The physical opening remains subject to configured valve control and number entity limits.
     target:
         entity:
             integration: versatile_thermostat
@@ -282,71 +282,6 @@ set_auto_tpi_mode:
             required: false
             advanced: false
             default: true
-            selector:
-                boolean:
-        allow_kint_boost_on_stagnation:
-            name: Allow Kint boost
-            description: Allow boosting Kint when temperature stagnates despite demand (default false)
-            required: true
-            advanced: false
-            default: false
-            selector:
-                boolean:
-        allow_kext_compensation_on_overshoot:
-            name: Allow Kext compensation
-            description: Allow adjusting Kext when temperature overshoots (default false)
-            required: true
-            advanced: false
-            default: false
-            selector:
-                boolean:
-
-
-auto_tpi_calibrate_capacity:
-    name: Auto Tpi Calibrate Capacity
-    description: Calibrate the heating/cooling capacity (in min/°) using linear regression on the entity's history data.
-    target:
-        entity:
-            integration: versatile_thermostat
-            domain:
-                - climate
-    fields:
-        start_date:
-            name: History from date
-            description: Date from which to retrieve history (default is 30 days ago)
-            required: false
-            advanced: false
-            example: "2023-11-01"
-            selector:
-                date:
-        end_date:
-            name: History to date
-            description: Date until which to retrieve history (default is now)
-            required: false
-            advanced: false
-            example: "2023-12-01"
-            selector:
-                date:
-        min_power_threshold:
-            name: Minimum Power Threshold
-            description: Minimum power percentage to consider a cycle as saturated (default 95%). Lower values (e.g., 90%) will include more cycles but may be less accurate.
-            required: true
-            default: 95
-            advanced: true
-            example: 95
-            selector:
-                number:
-                    min: 80
-                    max: 100
-                    step: 1
-                    unit_of_measurement: "%"
-                    mode: slider
-        save_to_config:
-            name: Save to Config
-            description: Whether to apply the calculated capacity to the entity's configuration
-            required: true
-            advanced: false
-            example: true
             selector:
                 boolean:
 

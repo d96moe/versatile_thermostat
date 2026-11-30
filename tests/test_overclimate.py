@@ -1,20 +1,22 @@
 # pylint: disable=wildcard-import, unused-wildcard-import, protected-access, unused-argument, line-too-long, too-many-lines
 
 """ Test the over_climate Vtherm """
-from unittest.mock import patch, call, PropertyMock
-from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch, call, PropertyMock
+from datetime import datetime, timedelta, timezone
 
 import logging
 import pytest
 
-from homeassistant.core import HomeAssistant
-from homeassistant.components.climate import SERVICE_SET_TEMPERATURE, HVACMode, HVACAction
+from homeassistant.core import HomeAssistant, State
+from homeassistant.components.climate import ClimateEntityFeature, SERVICE_SET_TEMPERATURE, SERVICE_SET_HVAC_MODE, HVACMode, HVACAction
 
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 
 from custom_components.versatile_thermostat.thermostat_climate import (
     ThermostatOverClimate,
 )
+from custom_components.versatile_thermostat.underlyings import UnderlyingClimate
+from custom_components.versatile_thermostat.feature_repair_incorrect_state_manager import FeatureRepairIncorrectStateManager
 
 from custom_components.versatile_thermostat.switch import (
     FollowUnderlyingTemperatureChange,
@@ -101,6 +103,173 @@ async def test_over_climate_not_initialized(
     entity.update_custom_attributes()
     assert MSG_NOT_INITIALIZED not in entity._attr_extra_state_attributes["specific_states"].get("messages")
     assert len(entity._attr_extra_state_attributes["specific_states"].get("not_initialized_entities", [])) == 0
+
+    entity.remove_thermostat()
+
+
+async def test_over_climate_direct_repair_does_not_wait_for_previous_command(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """A direct check does not apply the manager's command grace period."""
+
+    now = datetime.now(tz=get_tz(hass))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+
+    await create_and_register_mock_climate(
+        hass,
+        "mock_climate",
+        "MockClimateName",
+        {},
+        hvac_mode=VThermHvacMode_OFF,
+        hvac_action=HVACAction.OFF,
+    )
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname")
+    underlying = entity.underlying_entity(0)
+    entity.current_state.set_hvac_mode(VThermHvacMode_HEAT)
+    entity._set_now(now)
+    underlying._last_command_sent_datetime = now
+
+    with patch.object(underlying, "set_hvac_mode", return_value=True) as mock_set_hvac_mode:
+        assert await underlying.check_and_repair() is True
+        mock_set_hvac_mode.assert_called_once_with(VThermHvacMode_HEAT)
+
+    entity.remove_thermostat()
+
+
+@pytest.mark.parametrize("cached_mode", [VThermHvacMode_HEAT, VThermHvacMode_COOL])
+@pytest.mark.parametrize("under_mode", [VThermHvacMode_OFF, VThermHvacMode_HEAT, VThermHvacMode_COOL])
+@pytest.mark.parametrize("command_age_sec", [0, 2])
+async def test_over_climate_repair_never_turns_on_when_thermostat_is_off(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+    cached_mode,
+    under_mode,
+    command_age_sec,
+):
+    """An OFF VTherm must never repair a climate back to a stale HEAT/COOL command."""
+    now = datetime.now(tz=get_tz(hass))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(
+        hass, "mock_climate", "MockClimateName", {}, hvac_mode=VThermHvacMode_OFF, hvac_action=HVACAction.OFF
+    )
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname")
+    underlying = entity.underlying_entity(0)
+    entity.current_state.set_hvac_mode(VThermHvacMode_OFF)
+    entity._set_now(now)
+    underlying._hvac_mode = cached_mode
+    underlying._last_command_sent_datetime = now - timedelta(seconds=command_age_sec)
+    observed_state = State(underlying.entity_id, str(under_mode))
+    expect_repair = under_mode != VThermHvacMode_OFF
+
+    with (
+        patch.object(underlying.state_manager, "get_state", return_value=observed_state),
+        patch.object(underlying, "hass_services_async_call", new_callable=AsyncMock) as mock_service_call,
+        patch("custom_components.versatile_thermostat.underlyings.async_call_later") as mock_call_later,
+    ):
+        assert entity.vtherm_hvac_mode == VThermHvacMode_OFF
+        for _ in range(3):
+            assert await underlying.check_and_repair() is expect_repair
+
+        if expect_repair:
+            assert mock_service_call.await_args_list == [
+                call("climate", SERVICE_SET_HVAC_MODE, {"entity_id": underlying.entity_id, "hvac_mode": HVACMode.OFF})
+            ] * 3
+            assert underlying._hvac_mode == VThermHvacMode_OFF
+        else:
+            mock_service_call.assert_not_awaited()
+        mock_call_later.assert_not_called()
+
+    entity.remove_thermostat()
+
+
+@pytest.mark.parametrize(
+    "under_mode, expect_repair",
+    [
+        (VThermHvacMode_HEAT, False),
+        (VThermHvacMode_OFF, True),
+    ],
+)
+async def test_over_climate_valve_sleep_repair(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+    under_mode,
+    expect_repair,
+):
+    """Issue 2110: in SLEEP the TRV is expected in heat (mapped mode), nothing must be repaired nor counted."""
+    now = datetime.now(tz=get_tz(hass))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+
+    await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {}, hvac_mode=under_mode)
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname")
+    underlying = entity.underlying_entity(0)
+    entity._set_now(now + timedelta(seconds=10))
+
+    with (
+        patch.object(type(underlying), "hvac_mode", new_callable=PropertyMock, return_value=str(under_mode)),
+        patch.object(type(entity), "vtherm_hvac_mode", new_callable=PropertyMock, return_value=VThermHvacMode_SLEEP),
+        patch.object(type(entity), "get_underlying_hvac_mode", return_value=VThermHvacMode_HEAT),
+        patch.object(underlying, "set_hvac_mode", new_callable=AsyncMock, return_value=expect_repair) as mock_set_hvac_mode,
+    ):
+        for _ in range(3):
+            assert await underlying.check_and_repair() is expect_repair
+        if expect_repair:
+            assert mock_set_hvac_mode.call_count == 3
+            mock_set_hvac_mode.assert_called_with(VThermHvacMode_SLEEP)
+        else:
+            mock_set_hvac_mode.assert_not_called()
+
+    entity.remove_thermostat()
+
+
+async def test_over_climate_repair_returns_false_when_nothing_sent(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """Issue 2110: the repair is not counted when set_hvac_mode sends nothing; a plain HEAT vs off is still repaired."""
+    now = datetime.now(tz=get_tz(hass))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+
+    await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {}, hvac_mode=VThermHvacMode_OFF, hvac_action=HVACAction.OFF)
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname")
+    underlying = entity.underlying_entity(0)
+    entity.current_state.set_hvac_mode(VThermHvacMode_HEAT)
+    entity._set_now(now + timedelta(seconds=10))
+
+    with patch.object(underlying, "set_hvac_mode", new_callable=AsyncMock, return_value=False) as mock_set_hvac_mode:
+        assert await underlying.check_and_repair() is False
+        mock_set_hvac_mode.assert_called_once_with(VThermHvacMode_HEAT)
+
+    with patch.object(underlying, "set_hvac_mode", new_callable=AsyncMock, return_value=True):
+        assert await underlying.check_and_repair() is True
 
     entity.remove_thermostat()
 
@@ -249,7 +418,7 @@ async def test_underlying_change_follow(
         assert mock_underlying_set_hvac_mode.call_count >= 1
         mock_underlying_set_hvac_mode.assert_has_calls(
             [
-                call.set_hvac_mode(VThermHvacMode_OFF),
+                call.set_hvac_mode(VThermHvacMode_OFF, command_cause=None),
             ]
         )
 
@@ -274,56 +443,488 @@ async def test_underlying_change_follow(
         await entity.async_set_preset_mode(VThermPreset.COMFORT)
         assert entity.preset_mode == VThermPreset.COMFORT
 
-        # 2. Change the target temp of underlying thermostat at now -> the event will be disgarded because to fast (to avoid loop cf issue 121)
-        await send_climate_change_event_with_temperature(
-            entity,
-            VThermHvacMode_HEAT,
-            VThermHvacMode_HEAT,
-            HVACAction.OFF,
-            HVACAction.OFF,
-            now,
-            entity.min_temp + 1,
-            True,
-            "climate.mock_climate",  # the underlying climate entity id
-        )
-        # Should NOT have been switched to Manual preset
+        assert entity.is_regulated is False
+
+        pending_callbacks = []
+
+        def capture_debounce(hass, delay, callback):
+            assert delay == 5
+            pending_callbacks.append(callback)
+            return lambda: None
+
+        last_sent_temperature = entity.underlying_entity(0).last_sent_temperature
+        assert last_sent_temperature is not None
+        candidate_temperatures = [last_sent_temperature + 2, last_sent_temperature + 2.5, last_sent_temperature + 3]
+        with patch("custom_components.versatile_thermostat.thermostat_climate.async_call_later", side_effect=capture_debounce):
+            for index, candidate_temperature in enumerate(candidate_temperatures):
+                await send_climate_change_event_with_temperature(
+                    entity,
+                    VThermHvacMode_HEAT,
+                    VThermHvacMode_HEAT,
+                    HVACAction.OFF,
+                    HVACAction.OFF,
+                    now + timedelta(seconds=index),
+                    candidate_temperature,
+                    True,
+                    "climate.mock_climate",
+                )
+                assert entity.target_temperature == 17
+
+            await send_climate_change_event_with_temperature(
+                entity,
+                VThermHvacMode_HEAT,
+                VThermHvacMode_HEAT,
+                HVACAction.OFF,
+                HVACAction.OFF,
+                now + timedelta(seconds=3),
+                candidate_temperatures[-1],
+                True,
+                "climate.mock_climate",
+            )
         assert entity.target_temperature == 17
         assert entity.preset_mode == VThermPreset.COMFORT
+        assert len(pending_callbacks) == 3
 
-        # 3. Change the target temp of underlying thermostat at 11 sec later -> the event will be taken
-        # Wait 11 sec
-        event_timestamp = now + timedelta(seconds=11)
-        assert entity.is_regulated is False
+        candidate_temperature = candidate_temperatures[-1]
+        hass.states.async_set("climate.mock_climate", VThermHvacMode_HEAT, {"temperature": candidate_temperature})
+        await pending_callbacks[0](None)
+        await pending_callbacks[1](None)
+        assert entity.target_temperature == 17
+        await pending_callbacks[2](None)
+
+        assert entity.target_temperature == candidate_temperature
+        assert entity.preset_mode is VThermPreset.NONE
+
         await send_climate_change_event_with_temperature(
             entity,
             VThermHvacMode_HEAT,
             VThermHvacMode_HEAT,
             HVACAction.OFF,
             HVACAction.OFF,
-            event_timestamp,
-            entity.min_temp + 1,
-            True,
-            "climate.mock_climate",  # the underlying climate entity id
+            now + timedelta(seconds=10),
+            entity.underlying_entity(0).last_sent_temperature,
+            False,
+            "climate.mock_climate",
         )
-        assert entity.target_temperature == entity.min_temp + 1
+        assert entity.target_temperature == candidate_temperature
         assert entity.preset_mode is VThermPreset.NONE
+        assert entity._underlying_temperature_status["climate.mock_climate"] == "echo_possible"
 
-        # 4. Change the target temp with < 0.1 (step) value. The value should not be taken
-        # Wait 11 sec
-        event_timestamp = now + timedelta(seconds=11)
+        # A return inside the TRV's reported step is ambiguous and is never adopted.
         await send_climate_change_event_with_temperature(
             entity,
             VThermHvacMode_HEAT,
             VThermHvacMode_HEAT,
             HVACAction.OFF,
             HVACAction.OFF,
-            event_timestamp,
-            entity.min_temp + 1.09,
+            now + timedelta(seconds=11),
+            entity.underlying_entity(0).last_sent_temperature + 0.05,
             True,
             "climate.mock_climate",  # the underlying climate entity id
         )
-        assert entity.target_temperature == entity.min_temp + 1
+        assert entity.target_temperature == candidate_temperature
         assert entity.preset_mode is VThermPreset.NONE
+
+    entity.remove_thermostat()
+
+
+async def test_underlying_setpoint_ambiguous_without_underlying_step(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """Issue #2175: when the underlying publishes no target_temp_step (e.g. Matter), the VTherm step detects an ambiguous setpoint."""
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {}, hvac_mode=VThermHvacMode_OFF, hvac_action=HVACAction.OFF)
+
+    with patch("custom_components.versatile_thermostat.underlyings.UnderlyingClimate.set_hvac_mode"):
+        entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+        entity.set_follow_underlying_temp_change(True)
+        await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
+        under = entity.underlying_entity(0)
+        entity._attr_target_temperature_step = 0.5
+        under._last_sent_temperature = 29.0
+        target = entity.requested_state.target_temperature
+
+        with (
+            patch.object(UnderlyingClimate, "target_temperature_step", new_callable=PropertyMock, return_value=None),
+            patch("custom_components.versatile_thermostat.thermostat_climate.async_call_later", return_value=lambda: None) as call_later,
+        ):
+            # The TRV goes back one VTherm step (29.0 -> 28.5): ambiguous, never debounced nor adopted
+            entity._consider_underlying_temperature_candidate(under, 28.5)
+            assert entity._underlying_temperature_status[under.entity_id] == "ambiguous"
+            assert under.entity_id not in entity._underlying_temperature_candidates
+            call_later.assert_not_called()
+
+            # Two steps away: a genuine change is still debounced
+            entity._consider_underlying_temperature_candidate(under, 28.0)
+            assert entity._underlying_temperature_status[under.entity_id] == "candidate_pending"
+            call_later.assert_called_once()
+
+        assert entity.requested_state.target_temperature == target
+        assert entity._underlying_tracking_attempts == 0
+
+    entity.remove_thermostat()
+
+
+async def test_underlying_tracking_attempt_limit_and_external_rearm(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """The third tracking send is allowed, later sends are blocked, and external commands rearm."""
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(
+        hass,
+        "mock_climate",
+        "MockClimateName",
+        {},
+        hvac_mode=VThermHvacMode_OFF,
+        hvac_action=HVACAction.OFF,
+    )
+
+    with patch("custom_components.versatile_thermostat.underlyings.UnderlyingClimate.set_hvac_mode"):
+        entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+        under = entity.underlying_entity(0)
+        entity.set_follow_underlying_temp_change(True)
+
+        with patch.object(under, "hass_services_async_call", new_callable=AsyncMock) as service_call:
+            await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
+            service_call.reset_mock()
+            entity._on_external_command_received()
+
+            for temperature in (20, 21, 22):
+                assert await under.set_temperature(temperature, entity.max_temp, entity.min_temp, command_cause="underlying_tracking") is True
+
+            assert service_call.await_count == 3
+            assert entity._underlying_tracking_attempts == 3
+            assert entity._underlying_tracking_suspended is True
+            assert await under.set_temperature(23, entity.max_temp, entity.min_temp, command_cause="underlying_tracking") is False
+            assert service_call.await_count == 3
+
+            entity._underlying_tracking_attempts = 2
+            entity._underlying_tracking_suspended = True
+            with patch.object(entity, "update_states", new=AsyncMock()):
+                await entity.async_set_hvac_mode(VThermHvacMode_HEAT, _external_command=False)
+            assert entity._underlying_tracking_attempts == 2
+            assert entity._underlying_tracking_suspended is True
+
+            await entity.async_set_temperature(temperature=entity.target_temperature + 1)
+            assert entity._underlying_tracking_attempts == 0
+            assert entity._underlying_tracking_suspended is False
+            assert service_call.await_count == 4
+
+            entity._underlying_tracking_attempts = 3
+            entity._underlying_tracking_suspended = True
+            await entity.async_set_temperature(temperature=entity.requested_state.target_temperature)
+            assert entity._underlying_tracking_attempts == 0
+            assert entity._underlying_tracking_suspended is False
+
+    entity.remove_thermostat()
+
+
+async def test_underlying_removal_cancels_pending_temperature_candidate(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """Removing a TRV cancels its pending debounce callback."""
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {}, hvac_mode=VThermHvacMode_OFF, hvac_action=HVACAction.OFF)
+
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+    under = entity.underlying_entity(0)
+    entity._on_external_command_received()
+    under._last_sent_temperature = entity.target_temperature
+    cancelled = []
+
+    def capture_debounce(hass, delay, callback):
+        assert delay == 5
+        return lambda: cancelled.append(callback)
+
+    with patch("custom_components.versatile_thermostat.thermostat_climate.async_call_later", side_effect=capture_debounce):
+        entity._consider_underlying_temperature_candidate(under, entity.target_temperature + 2)
+        assert under.entity_id in entity._underlying_temperature_candidates
+
+        await under._underlying_changed(under.entity_id, None)
+
+    assert under.entity_id not in entity._underlying_temperature_candidates
+    assert len(cancelled) == 1
+    assert entity._underlying_temperature_status[under.entity_id] == "cancelled"
+    entity.remove_thermostat()
+
+
+async def test_underlying_action_change_keeps_pending_temperature_candidate(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """A TRV change is tracked before any VTherm send; hvac_action does not cancel it."""
+
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {}, hvac_mode=VThermHvacMode_HEAT, hvac_action=HVACAction.OFF)
+
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+    under = entity.underlying_entity(0)
+    entity.set_follow_underlying_temp_change(True)
+    assert entity._underlying_tracking_suspended is False
+    under._last_sent_temperature = None
+    callbacks = []
+
+    def capture_debounce(hass, delay, callback):
+        assert delay == 5
+        callbacks.append(callback)
+        return lambda: None
+
+    candidate_temperature = entity.target_temperature + 2
+    hass.states.async_set(under.entity_id, VThermHvacMode_HEAT, {"temperature": candidate_temperature})
+    await hass.async_block_till_done()
+    entity._on_external_command_received()
+    under._last_sent_temperature = None
+    with patch("custom_components.versatile_thermostat.thermostat_climate.async_call_later", side_effect=capture_debounce):
+        entity._consider_underlying_temperature_candidate(under, candidate_temperature)
+        assert under.entity_id in entity._underlying_temperature_candidates
+        assert entity._underlying_temperature_status[under.entity_id] == "candidate_pending"
+        candidate_version = entity._underlying_temperature_candidates[under.entity_id]["version"]
+
+        await entity.underlying_changed(
+            under,
+            None,
+            HVACAction.HEATING,
+            None,
+            None,
+            State(under.entity_id, VThermHvacMode_HEAT, {"hvac_action": HVACAction.HEATING}),
+            State(under.entity_id, VThermHvacMode_HEAT, {"hvac_action": HVACAction.OFF}),
+        )
+
+    assert len(callbacks) == 1
+    assert entity._underlying_temperature_candidates[under.entity_id]["version"] == candidate_version
+    hass.states.async_set(under.entity_id, VThermHvacMode_HEAT, {"temperature": candidate_temperature})
+    await callbacks[0](None)
+    assert under.entity_id not in entity._underlying_temperature_candidates
+    assert entity.requested_state.target_temperature == candidate_temperature
+    assert entity._underlying_temperature_status[under.entity_id] == "accepted"
+    entity.remove_thermostat()
+
+
+async def test_underlying_tracking_budget_counts_hvac_mode_attempts(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """A tracking-induced HVAC command uses the shared physical-attempt budget."""
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(
+        hass,
+        "mock_climate",
+        "MockClimateName",
+        {},
+        hvac_mode=VThermHvacMode_OFF,
+        hvac_action=HVACAction.OFF,
+    )
+
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+    under = entity.underlying_entity(0)
+    entity._on_external_command_received()
+    entity._underlying_tracking_attempts = 2
+    with patch.object(under, "hass_services_async_call", new_callable=AsyncMock) as service_call:
+        assert await under.set_hvac_mode(VThermHvacMode_HEAT, command_cause="underlying_tracking") is True
+        assert service_call.await_count == 1
+        assert entity._underlying_tracking_attempts == 3
+        assert entity._underlying_tracking_suspended is True
+
+        last_underlying_mode = under._hvac_mode
+        assert await under.set_hvac_mode(VThermHvacMode_COOL, command_cause="underlying_tracking") is False
+        assert service_call.await_count == 1
+        assert under._hvac_mode == last_underlying_mode
+
+    entity.remove_thermostat()
+
+
+async def test_internal_intention_cancels_pending_underlying_candidate(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """An internal preset change cancels the debounce and makes its queued callback inert."""
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(
+        hass,
+        "mock_climate",
+        "MockClimateName",
+        {},
+        hvac_mode=VThermHvacMode_OFF,
+        hvac_action=HVACAction.OFF,
+    )
+
+    with patch("custom_components.versatile_thermostat.underlyings.UnderlyingClimate.set_hvac_mode"):
+        entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+        entity.set_follow_underlying_temp_change(True)
+        await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
+        under = entity.underlying_entity(0)
+
+        callbacks = []
+        cancellations = []
+
+        def capture_debounce(hass, delay, callback):
+            assert delay == 5
+            callbacks.append(callback)
+            return lambda: cancellations.append(callback)
+
+        candidate_temperature = entity.target_temperature + 3
+        with patch("custom_components.versatile_thermostat.thermostat_climate.async_call_later", side_effect=capture_debounce):
+            await send_climate_change_event_with_temperature(
+                entity,
+                VThermHvacMode_HEAT,
+                VThermHvacMode_HEAT,
+                HVACAction.OFF,
+                HVACAction.OFF,
+                datetime.now(get_tz(hass)),
+                candidate_temperature,
+                False,
+                under.entity_id,
+            )
+
+        assert under.entity_id in entity._underlying_temperature_candidates
+        await entity.async_set_preset_mode_internal(VThermPreset.ECO)
+        await entity.update_states(force=True)
+
+        assert under.entity_id not in entity._underlying_temperature_candidates
+        assert callbacks[0] in cancellations
+        await callbacks[0](None)
+        assert entity.requested_state.target_temperature != candidate_temperature
+        assert entity.requested_state.preset is VThermPreset.ECO
+
+    entity.remove_thermostat()
+
+
+async def test_auto_start_stop_preserves_underlying_tracking_cause(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """An auto-start/stop transition must not strip the internal tracking cause."""
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(
+        hass,
+        "mock_climate",
+        "MockClimateName",
+        {},
+        hvac_mode=VThermHvacMode_OFF,
+        hvac_action=HVACAction.OFF,
+    )
+
+    with patch("custom_components.versatile_thermostat.underlyings.UnderlyingClimate.set_hvac_mode"):
+        entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+        entity.auto_start_stop_manager._is_auto_stop_detected = False
+        with (
+            patch.object(entity.auto_start_stop_manager, "refresh_state", new=AsyncMock(return_value=True)),
+            patch.object(entity, "update_states", new=AsyncMock()) as update_states,
+        ):
+            await entity.async_control_heating(_command_cause="underlying_tracking")
+
+        update_states.assert_awaited_once_with(force=True, _command_cause="underlying_tracking")
+
+    entity.remove_thermostat()
+
+
+async def test_misaligned_underlying_mode_does_not_drop_temperature_change(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+):
+    """A rejected HVAC-mode update must not discard the same event's setpoint."""
+    temps = {VThermPreset.FROST: 7, VThermPreset.ECO: 16, VThermPreset.COMFORT: 17, VThermPreset.BOOST: 18}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+    await create_and_register_mock_climate(
+        hass,
+        "mock_climate",
+        "MockClimateName",
+        {},
+        hvac_mode=VThermHvacMode_OFF,
+        hvac_action=HVACAction.OFF,
+    )
+
+    with patch("custom_components.versatile_thermostat.underlyings.UnderlyingClimate.set_hvac_mode"):
+        entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname", temps)
+        entity.set_follow_underlying_temp_change(True)
+        await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
+        other_underlying = entity.underlying_entity(0)
+        assert other_underlying.hvac_mode != entity.vtherm_hvac_mode
+
+        reported_underlying = MagicMock()
+        reported_underlying.entity_id = "climate.second_underlying"
+        reported_underlying.sent_off_recently.return_value = False
+        new_state = State("climate.second_underlying", VThermHvacMode_HEAT, {"temperature": 23})
+        old_state = State("climate.second_underlying", VThermHvacMode_OFF, {"temperature": 20})
+        with patch.object(entity, "_consider_underlying_temperature_candidate") as consider_candidate:
+            await entity.underlying_changed(
+                reported_underlying,
+                VThermHvacMode_HEAT,
+                None,
+                23,
+                None,
+                new_state,
+                old_state,
+            )
+
+        assert any(candidate_call.args[1] == 23 for candidate_call in consider_candidate.call_args_list)
+        assert entity.requested_state.hvac_mode is VThermHvacMode_HEAT
 
     entity.remove_thermostat()
 
@@ -376,6 +977,18 @@ async def test_underlying_change_not_follow(
         # because check_initial_state turns off the under
         assert entity.hvac_action is HVACAction.HEATING
         assert entity.target_temperature == 15
+        await send_climate_change_event_with_temperature(
+            entity,
+            VThermHvacMode_HEAT,
+            VThermHvacMode_HEAT,
+            HVACAction.OFF,
+            HVACAction.OFF,
+            now + timedelta(seconds=11),
+            21,
+            False,
+            "climate.mock_climate",  # the underlying climate entity id
+        )
+        assert entity.target_temperature == entity.min_temp
         assert entity.preset_mode is VThermPreset.NONE
 
         # default value
@@ -464,6 +1077,9 @@ async def test_bug_615(
         assert vtherm.is_over_climate is True
         assert vtherm.vtherm_hvac_mode is VThermHvacMode_OFF
         # because check_initial_state turns off the under
+        await wait_for_local_condition(
+            lambda: vtherm.hvac_action is HVACAction.OFF, hass=hass
+        )
         assert vtherm.hvac_action is HVACAction.OFF
 
         # Force a preset_mode without sending a temperature (as it was restored with a preset)
@@ -763,7 +1379,7 @@ async def test_ignore_temp_outside_minmax_range(
         assert mock_underlying_set_hvac_mode.call_count >= 1
         mock_underlying_set_hvac_mode.assert_has_calls(
             [
-                call.set_hvac_mode(VThermHvacMode_OFF),
+                call.set_hvac_mode(VThermHvacMode_OFF, command_cause=None),
             ]
         )
 
@@ -1186,6 +1802,309 @@ async def test_multi_climate(
 
 
 @pytest.mark.parametrize(
+    "attributes",
+    [
+        pytest.param(
+            {"target_temperature_high": 26.0, "target_temperature_low": 18.0},
+            id="legacy-keys",
+        ),
+        pytest.param(
+            {
+                "target_temperature_high": 26.0,
+                "target_temperature_low": 18.0,
+                "target_temp_high": 29.0,
+                "target_temp_low": 16.0,
+            },
+            id="both-key-formats",
+        ),
+        pytest.param(
+            {"target_temp_high": 29.0, "target_temp_low": 16.0},
+            id="current-keys-only",
+        ),
+        pytest.param(
+            {"target_temperature_high": 26.0, "target_temp_low": 16.0},
+            id="mixed-keys",
+        ),
+        pytest.param({}, id="no-bounds"),
+    ],
+)
+async def test_underlying_climate_target_temperature_bounds_are_not_exposed(hass: HomeAssistant, attributes):
+    """The underlying climate wrapper does not expose target temperature bounds."""
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    under = UnderlyingClimate(hass, thermostat, "climate.mock_climate")
+    under._is_initialized = True
+    under._state_manager.get_state = MagicMock(return_value=State("climate.mock_climate", HVACMode.OFF, attributes=attributes))
+
+    assert under.target_temperature_high is None
+    assert under.target_temperature_low is None
+
+
+@pytest.mark.parametrize(
+    "last_sent_temperature, regulated_target_temperature, target_temperature, expected_temperature",
+    [
+        (23.0, 24.0, 28.0, 23.0),
+        (None, 24.0, 28.0, 24.0),
+        (None, None, 28.0, 28.0),
+        (None, None, None, None),
+    ],
+)
+async def test_delayed_temperature_resend_uses_effective_setpoint(
+    hass: HomeAssistant,
+    last_sent_temperature,
+    regulated_target_temperature,
+    target_temperature,
+    expected_temperature,
+):
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    thermostat.get_underlying_hvac_mode.side_effect = lambda hvac_mode: hvac_mode
+    thermostat.now = datetime.now(tz=get_tz(hass))
+    thermostat.target_temperature = target_temperature
+    thermostat.regulated_target_temperature = regulated_target_temperature
+    thermostat.power_manager.check_power_available = AsyncMock(return_value=(True, None))
+
+    under = UnderlyingClimate(hass, thermostat, "climate.mock_climate")
+    under._is_initialized = True
+    under._last_sent_temperature = last_sent_temperature
+    under._state_manager.get_state = MagicMock(
+        return_value=State(
+            "climate.mock_climate",
+            HVACMode.OFF,
+            attributes={
+                "supported_features": ClimateEntityFeature.TARGET_TEMPERATURE,
+                "min_temp": 15.0,
+                "max_temp": 30.0,
+            },
+        )
+    )
+
+    callback = None
+
+    def capture_callback(_hass, delay, scheduled_callback):
+        nonlocal callback
+        assert delay == 2
+        callback = scheduled_callback
+        return MagicMock()
+
+    with patch.object(under, "hass_services_async_call", new_callable=AsyncMock) as mock_service_call, patch(
+        "custom_components.versatile_thermostat.underlyings.async_call_later",
+        side_effect=capture_callback,
+    ):
+        assert await under.set_hvac_mode(VThermHvacMode_HEAT)
+        assert callback is not None
+        await callback(None)
+
+    set_temperature_calls = [call_args for call_args in mock_service_call.await_args_list if call_args.args[1] == SERVICE_SET_TEMPERATURE]
+    if expected_temperature is None:
+        assert set_temperature_calls == []
+    else:
+        assert len(set_temperature_calls) == 1
+        assert set_temperature_calls[0].args[2] == {
+            "entity_id": "climate.mock_climate",
+            "temperature": expected_temperature,
+        }
+
+
+async def test_delayed_temperature_resend_cancelled_on_hvac_off(hass: HomeAssistant):
+    """A HEAT -> OFF sequence must cancel the pending temperature resend scheduled by HEAT,
+    otherwise a set_temperature is sent to an underlying that is off (and wakes up e.g. a Sonoff TRVZB)"""
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    thermostat.get_underlying_hvac_mode.side_effect = lambda hvac_mode: hvac_mode
+    thermostat.now = datetime.now(tz=get_tz(hass))
+    thermostat.target_temperature = 20.0
+    thermostat.regulated_target_temperature = 20.0
+    thermostat.power_manager.check_power_available = AsyncMock(return_value=(True, None))
+
+    under = UnderlyingClimate(hass, thermostat, "climate.mock_climate")
+    under._is_initialized = True
+    under._state_manager.get_state = MagicMock(
+        return_value=State(
+            "climate.mock_climate",
+            HVACMode.HEAT,
+            attributes={
+                "supported_features": ClimateEntityFeature.TARGET_TEMPERATURE,
+                "min_temp": 15.0,
+                "max_temp": 30.0,
+            },
+        )
+    )
+
+    cancel_resend = MagicMock()
+
+    with patch.object(under, "hass_services_async_call", new_callable=AsyncMock), patch(
+        "custom_components.versatile_thermostat.underlyings.async_call_later",
+        return_value=cancel_resend,
+    ) as mock_call_later:
+        assert await under.set_hvac_mode(VThermHvacMode_HEAT)
+        assert mock_call_later.call_count == 1
+        assert under._cancel_set_temperature_later is cancel_resend
+
+        assert await under.set_hvac_mode(VThermHvacMode_OFF)
+
+    # the resend scheduled by HEAT is cancelled and no new one is scheduled for OFF
+    cancel_resend.assert_called_once()
+    assert mock_call_later.call_count == 1
+    assert under._cancel_set_temperature_later is None
+
+
+@pytest.mark.parametrize("mode", [VThermHvacMode_HEAT, VThermHvacMode_COOL])
+async def test_repair_resends_conforming_temperature_and_restarts_grace(hass: HomeAssistant, mode):
+    """Repair retains #1900 even with a matching setpoint and moves the next repair deadline."""
+    now = datetime.now(timezone.utc)
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    thermostat.now = now
+    thermostat.name = "thermostat"
+    thermostat.is_ready = True
+    thermostat.vtherm_hvac_mode = mode
+    thermostat.get_underlying_hvac_mode.side_effect = lambda value: value
+    thermostat.target_temperature = 20.0
+    thermostat.regulated_target_temperature = 20.0
+    thermostat.power_manager.check_power_available = AsyncMock(return_value=(True, None))
+    under = UnderlyingClimate(hass, thermostat, "climate.test")
+    under._is_initialized = True
+    under._last_sent_temperature = 20.0
+    attributes = {"supported_features": ClimateEntityFeature.TARGET_TEMPERATURE, "min_temp": 15, "max_temp": 30, "temperature": 20.0}
+    under._state_manager.get_state = MagicMock(return_value=State(under.entity_id, HVACMode.OFF, attributes=attributes))
+    thermostat.all_underlying_entities = [under]
+    manager = FeatureRepairIncorrectStateManager(thermostat, hass)
+    manager.post_init({CONF_REPAIR_INCORRECT_STATE: True})
+    manager._ready_start_time = now - timedelta(seconds=31)
+    callbacks = []
+
+    def schedule(_hass, delay, callback):
+        assert delay == 2
+        callbacks.append(callback)
+        return MagicMock()
+
+    with (
+        patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as service,
+        patch("custom_components.versatile_thermostat.underlyings.async_call_later", side_effect=schedule),
+        patch.object(under, "check_and_repair", new=AsyncMock(wraps=under.check_and_repair)) as check,
+    ):
+        assert await manager.check_and_repair() is True
+        assert under.last_command_sent_datetime == now
+        assert len(callbacks) == 1
+        under._state_manager.get_state.return_value = State(under.entity_id, str(mode), attributes=attributes)
+        thermostat.now = now + timedelta(seconds=2)
+        await callbacks[0](None)
+        assert under.last_command_sent_datetime == thermostat.now
+        assert [args.args[1] for args in service.await_args_list] == [SERVICE_SET_HVAC_MODE, SERVICE_SET_TEMPERATURE]
+        assert service.await_args_list[1].args[2]["temperature"] == 20.0
+        thermostat.now = now + timedelta(seconds=11.999)
+        assert await manager.check_and_repair() is False
+        assert check.await_count == 1
+        thermostat.now = now + timedelta(seconds=12)
+        assert await manager.check_and_repair() is False
+        assert check.await_count == 2
+        assert service.await_count == 2
+
+
+async def test_matching_climate_mode_setpoint_difference_does_not_repair(hass: HomeAssistant):
+    """A setpoint mismatch alone is not a climate repair."""
+    now = datetime.now(timezone.utc)
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    thermostat.now = now
+    thermostat.name = "thermostat"
+    thermostat.is_ready = True
+    thermostat.vtherm_hvac_mode = VThermHvacMode_HEAT
+    thermostat.get_underlying_hvac_mode.side_effect = lambda value: value
+    thermostat.target_temperature = 22
+    under = UnderlyingClimate(hass, thermostat, "climate.test")
+    under._is_initialized = True
+    under._state_manager.get_state = MagicMock(return_value=State(under.entity_id, HVACMode.HEAT, attributes={"temperature": 18}))
+    under._last_command_sent_datetime = now - timedelta(seconds=10)
+    thermostat.all_underlying_entities = [under]
+    manager = FeatureRepairIncorrectStateManager(thermostat, hass)
+    manager.post_init({CONF_REPAIR_INCORRECT_STATE: True})
+    manager._ready_start_time = now - timedelta(seconds=31)
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as service:
+        assert await manager.check_and_repair() is False
+        service.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reason", ["blocked", "failed", "duplicate", "uninitialized"])
+async def test_climate_non_send_preserves_timestamp(hass: HomeAssistant, reason):
+    """Blocked, failed, deduplicated and uninitialized commands do not update the timestamp."""
+    now = datetime.now(timezone.utc)
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    thermostat.now = now
+    thermostat.get_underlying_hvac_mode.side_effect = lambda value: value
+    under = UnderlyingClimate(hass, thermostat, "climate.test")
+    under._is_initialized = reason != "uninitialized"
+    under._state_manager.get_state = MagicMock(return_value=State(under.entity_id, HVACMode.HEAT))
+    original = under.last_command_sent_datetime
+    with (
+        patch.object(under, "is_command_blocked", return_value=reason == "blocked"),
+        patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock, side_effect=RuntimeError("failure") if reason == "failed" else None) as service,
+        patch("custom_components.versatile_thermostat.underlyings.async_call_later") as schedule,
+    ):
+        if reason == "duplicate":
+            under._hvac_mode = VThermHvacMode_HEAT
+            assert await under.set_hvac_mode(VThermHvacMode_HEAT) is False
+        else:
+            await under.set_humidity(40)
+        assert under.last_command_sent_datetime == original
+        assert service.await_count == int(reason == "failed")
+        schedule.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", [VThermHvacMode_HEAT, VThermHvacMode_COOL])
+async def test_repair_then_off_cancels_temperature_resend(hass: HomeAssistant, mode):
+    """OFF cancels the callback scheduled by a repair without sending temperature."""
+    now = datetime.now(timezone.utc)
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    thermostat.now = now
+    thermostat.vtherm_hvac_mode = mode
+    thermostat.get_underlying_hvac_mode.side_effect = lambda value: value
+    thermostat.power_manager.check_power_available = AsyncMock(return_value=(True, None))
+    under = UnderlyingClimate(hass, thermostat, "climate.test")
+    under._is_initialized = True
+    under._state_manager.get_state = MagicMock(return_value=State(under.entity_id, HVACMode.OFF))
+    cancel = MagicMock()
+    with (
+        patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as service,
+        patch("custom_components.versatile_thermostat.underlyings.async_call_later", return_value=cancel) as schedule,
+    ):
+        assert await under.check_and_repair() is True
+        thermostat.now = now + timedelta(seconds=1)
+        assert await under.set_hvac_mode(VThermHvacMode_OFF) is True
+        cancel.assert_called_once()
+        assert schedule.call_count == 1
+        assert under._cancel_set_temperature_later is None
+        assert [args.args[1] for args in service.await_args_list] == [SERVICE_SET_HVAC_MODE, SERVICE_SET_HVAC_MODE]
+        assert under.last_command_sent_datetime == thermostat.now
+
+
+@pytest.mark.parametrize("age, immediate", [(0, False), (2, False), (2.001, True)])
+async def test_fan_delay_and_timestamp_unchanged(hass: HomeAssistant, age, immediate):
+    """Fan sends remain strictly more than two seconds apart and timestamp only sends."""
+    now = datetime.now(timezone.utc)
+    thermostat = MagicMock(spec=ThermostatOverClimate)
+    thermostat.now = now
+    under = UnderlyingClimate(hass, thermostat, "climate.test")
+    under._is_initialized = True
+    under._last_command_sent_datetime = now - timedelta(seconds=age)
+    original = under.last_command_sent_datetime
+    with (
+        patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as service,
+        patch("custom_components.versatile_thermostat.underlyings.async_call_later") as schedule,
+    ):
+        await under.set_fan_mode("high")
+        assert service.await_count == int(immediate)
+        assert schedule.call_count == int(not immediate)
+        assert under.last_command_sent_datetime == (now if immediate else original)
+        if not immediate:
+            assert schedule.call_args.args[1] == 2
+            thermostat.now = original + timedelta(seconds=2)
+            await schedule.call_args.args[2](None)
+            assert service.await_count == 0
+            assert schedule.call_count == 2
+            thermostat.now += timedelta(milliseconds=1)
+            await schedule.call_args.args[2](None)
+            assert service.await_count == 1
+            assert under.last_command_sent_datetime == thermostat.now
+
+
+@pytest.mark.parametrize(
     "under_state, hvac_mode, hvac_action, target_temp, current_temp, expected_result, description",
     [
         # fmt: off
@@ -1304,3 +2223,46 @@ async def test_under_climate_is_device_active(
         f"hvac_mode={hvac_mode}, hvac_action={hvac_action}, "
         f"state={under_state}, target_temp={target_temp}, current_temp={current_temp}"
     )
+
+
+async def test_repeated_turn_off_preserves_last_mode(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    skip_turn_on_off_heater,
+    skip_send_event,
+    fake_underlying_climate,
+):
+    """Test that repeated calls to async_turn_off do not overwrite _last_hvac_mode with OFF."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimateMockName",
+        unique_id="uniqueId",
+        data=PARTIAL_CLIMATE_NOT_REGULATED_CONFIG,
+    )
+
+    entity: ThermostatOverClimate = await create_thermostat(hass, entry, "climate.theoverclimatemockname")
+    assert entity is not None
+
+    # Thermostat in HEAT mode
+    await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
+    await hass.async_block_till_done()
+    assert entity.hvac_mode == VThermHvacMode_HEAT
+
+    # 1. First call to async_turn_off() -> State is OFF
+    await entity.async_turn_off()
+    await hass.async_block_till_done()
+    assert entity.hvac_mode == VThermHvacMode_OFF
+    assert entity._last_hvac_mode == VThermHvacMode_HEAT
+
+    # 2. Second call to async_turn_off() -> _last_hvac_mode remains HEAT (not overwritten by OFF)
+    await entity.async_turn_off()
+    await hass.async_block_till_done()
+    assert entity.hvac_mode == VThermHvacMode_OFF
+    assert entity._last_hvac_mode == VThermHvacMode_HEAT
+
+    # 3. Call async_turn_on() -> Thermostat correctly switches back to HEAT
+    await entity.async_turn_on()
+    await hass.async_block_till_done()
+    assert entity.hvac_mode == VThermHvacMode_HEAT
+
+    entity.remove_thermostat()

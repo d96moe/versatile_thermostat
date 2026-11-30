@@ -20,6 +20,24 @@ Ce fichier README est disponible en
 
 L'ensemble de la documentation est disponible sur le [Versatile Thermostat Web site](https://www.versatile-thermostat.org/).
 
+# Intégration native LLM/MCP
+
+VTherm utilise la plateforme LLM native de Home Assistant et expose ses outils via le serveur MCP officiel Home Assistant. Les assistants peuvent lister les VTherm exposés à Assist, lire leur état et obtenir un diagnostic structuré fondé sur les messages et raisons fournis par VTherm.
+
+Les lectures MCP incluent la présence de la configuration centrale et l'héritage de chaque VTherm ; les diagnostics distinguent réglages centraux, valeurs effectives, mode central et chaudière, selon les permissions de lecture.
+
+Sur demande explicite, trois outils permettent de modifier la consigne, le preset ou le mode HVAC via les services standards `climate.*`, avec vérification des permissions utilisateur et des valeurs. Les demandes de diagnostic restent en lecture seule ; l'option **Read only** du serveur MCP masque les outils d'action.
+
+Les coefficients TPI classiques peuvent aussi être analysés à partir de 7 à 14 jours exploitables d’historique Recorder, avec application explicite et confirmation supplémentaire pour les gros changements. L’analyse accepte `over_switch`, `over_valve` et, expérimentalement, `over_climate_valve` à partir des commandes de vanne enregistrées, utilisées comme proxy et non comme chaleur mesurée. Pour tous les types pris en charge, les estimations sont expérimentales, à vérifier avant application ; elles ne constituent pas des réglages optimaux validés.
+
+Le TPI natif adaptatif peut être analysé à titre exploratoire avec avertissements sur les hypothèses, bilan de cohérence et fortes variations en pourcentage ; les écritures restent réservées au TPI classique.
+
+Consultez la [documentation LLM/MCP](documentation/fr/feature-llm-mcp.md) pour la configuration, les garde-fous et les exemples.
+
+Pour vous aider à diagnostiquer ou expliquer une situation, ou à rechercher dans la documentation, essayez le [VTherm Assistant](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_assistant).
+
+Historique Recorder en lecture seule pour exports CSV et graphiques réalisés par le client LLM.
+
 # Captures d'écran
 
 Le composant Versatile Thermostat UI Card (Disponible sur [Github](https://github.com/jmcollin78/versatile-thermostat-ui-card)) :
@@ -30,27 +48,55 @@ Le composant Versatile Thermostat UI Card (Disponible sur [Github](https://githu
 
 ![Nouveau](images/new-icon.png)
 
+## Release 10.6.1
+
+Depuis la version 10.5.1, cette release apporte les évolutions suivantes :
+
+- **Plugin d'inhibition** : les plugins compatibles peuvent mettre temporairement un _VTherm_ en retrait. Pendant cette période, les commandes vers les équipements sous-jacents sont suspendues ; à la reprise, le thermostat réapplique son état courant.
+- **Retour automatique après une dérogation manuelle** : une durée peut être configurée pour restaurer le preset actif avant un changement manuel de température. Si un preset temporisé était en cours, il reprend ensuite jusqu'à son échéance.
+- **Templates pour la chaudière centrale** : la valeur d'une commande peut être calculée avec un template Home Assistant, évalué à chaque activation, désactivation ou maintien actif. Les templates sont validés lors de la configuration.
+
+## Release 10.5.0
+
+La détection d'anomalie de chauffe peut désormais être utilisée sous forme de plugin
+externe `vtherm_heating_failure_detection`. Le plugin propose une configuration
+centrale et des surcharges par VTherm ; ses formulaires préremplissent les paramètres
+existants du core pour faciliter la migration.
+
+Pendant la période de transition, la configuration du plugin est prioritaire, tandis
+que les valeurs non définies dans le plugin continuent de reprendre les réglages legacy
+du core. Désactivez la fonction legacy pour un VTherm avant d'activer le plugin afin
+d'éviter une double configuration.
+
+Le capteur binaire de détection est désormais fourni par le plugin. Lorsqu'il est
+possible de le faire sans conflit, son `entity_id` existant est conservé afin de ne pas
+casser les tableaux de bord et automatisations. Rechargez l'entrée du plugin après
+avoir désactivé le capteur legacy ; si ce dernier reste actif, Home Assistant peut créer
+un nouveau `entity_id` qu'il faudra utiliser dans les consommateurs existants.
+
+## Release 10.4.0
+VTherm peut désormais exposer `current_humidity` depuis un capteur d’humidité externe pour tous les types de thermostats. Le capteur se sélectionne dans le menu Humidité ou est détecté automatiquement sur l’appareil du capteur de température ambiante.
+
+Les thermostats `over_valve` ont maintenant les mêmes paramètres de controle de la vanne que les `over_climate` avec régulation par contrôle direct de la vanne. Il s'agit des paramètres `opening_threshold_degree`, `min_opening_degrees`, `max_closing_degree` et `max_opening_degrees`. Plus d'informations ici: [contrôle de la vanne](documentation/fr/over_valve.md)
+
+Les thermostats `over_valve` prennent également en charge le mode sommeil. Le sommeil affiche le VTherm comme arrêté et envoie une demande brute d'ouverture à 100 % sans solliciter la chaudière centrale. Les limites configurées du contrôle de vanne peuvent plafonner l'ouverture physique. Plus d'informations : [mode sommeil](documentation/fr/over-valve.md#mode-sommeil). L'utilisation du mode sommeil nécessite une carte compatible VTherm, comme la [Versatile Thermostat UI Card](https://github.com/jmcollin78/versatile-thermostat-ui-card), ou l'action `versatile_thermostat.set_hvac_mode_sleep` ; la carte climate par défaut de Home Assistant n'est pas supportée.
+
+## Release 10.3.0
+Vous pouvez maintenant spécifier les unités de puissance. Les écrans de configuration proposent une unité pour les mesures de puissance (W par défaut). Les unités d'énergie calculées sont alignées avec l'unité de puissance configurée. Les entités existantes sont migrées en fonction de leur valeur historique de puissance : au-delà de 100, la valeur est considérée en W, sinon en kW.
+
+⚠️ Changement important dans les statistiques
+Vous pourrez voir apparaître des messages de réparation comme : `L'unité de « Central configuration Total power active for boiler » (sensor.total_power_active_for_boiler) a été modifiée en « kW »`, ou des messages similaires dans les logs. C'est normal car auparavant, l'unité n'était pas précisée. Vous pouvez choisir l'action de réparation `Mettre à jour l'unité des statistiques à long terme` pour corriger les statistiques.
+
+## Release 10.2.0
+Intégration de la fonctionnalité **Auto Fan** sous forme de plugin externe ([vtherm_auto_fan_extended](https://github.com/jmcollin78/vtherm_auto_fan_extended)). La version d'origine (_legacy_) de l'auto-fan reste toujours disponible dans _VTherm_, mais elle doit être désactivée dans la configuration du thermostat pour pouvoir utiliser le plugin. Retrouvez la documentation complète sur le [dépôt GitHub du plugin](https://github.com/jmcollin78/vtherm_auto_fan_extended).
+
+## Release 10.1
+Choix du mode d'arrêt de l'auto-start/stop. Une nouvelle entité `select` permet de choisir le mode appliqué lorsque la fonction auto-start/stop détecte une condition d'arrêt : `Arrêt` (par défaut), `Ventilation seule` ou `Déshumidification`. Les modes `Ventilation seule` et `Déshumidification` ne sont proposés que si l'équipement sous-jacent les supporte. Plus d'informations [ici](documentation/fr/feature-auto-start-stop.md).
+
+L'auto-régulation est désormais désactivée lorsqu'un _VTherm_ de type `over_climate` n'est pas en mode `Chauffage` ou `Refroidissement` : la consigne d'origine (non régulée) est envoyée à l'équipement sous-jacent. Plus d'informations [ici](documentation/fr/self-regulation.md).
+
 ## Release 10.0
 Introduction du mécanisme de plugin. Cela va permettre d'utiliser des intégrations externes comme des plugins à _VTherm_. La liste des plugins disponibles est sur le [Versatile Thermostat Web site](https://www.versatile-thermostat.org/fr/plugins).
-
-## Release 9.3 - version stable
-> 1. **Diagnostic des vannes bloquées** : Amélioration majeure de la détection d'anomalie de chauffe. Lorsqu'une anomalie est détectée sur les VTherms de type `over_climate_valve`, le thermostat diagnostique maintenant si le problème est causé par une vanne TRV bloquée (bloquée ouverte ou fermée) en comparant l'état commandé avec l'état réel. Cette information - `root_cause` - est envoyée dans l'événement d'anomalie, vous permettant de prendre les actions appropriées (notification, relance de la vanne, etc.). Plus d'informations [ici](documentation/fr/feature-heating-failure-detection.md),
-> 2. **Relockage automatique du verrou** : Ajout du paramètre `auto_relock_sec` à la fonctionnalité de verrouillage. Lorsque configuré, le thermostat se relockera automatiquement après le délai spécifié (en secondes) suivant un déverrouillage. Vous pouvez complètement désactiver cette fonctionnalité en le mettant à 0. Par défaut, le relockage automatique est configuré à 30 secondes pour améliorer la sécurité. Plus d'informations [ici](documentation/fr/feature-lock.md),
-> 3. **Re-émission des commandes** : Nouvelle fonctionnalité permettant de détecter et corriger automatiquement les discrepancies entre l'état désiré du thermostat et l'état réel des équipements sous-jacents. Si une commande n'a pas été correctement appliquée à l'équipement, elle est renvoyée. Cela améliore la fiabilité du système en les environnements instables ou avec des équipements non fiables. Plus d'informations [ici](documentation/fr/feature-advanced.md),
-> 4. **Restoration du preset temporisé après redémarrage** : Le preset temporisé configuré est maintenant correctement restauré après un redémarrage du thermostat ou d'Home Assistant. Ce preset continue de fonctionner normalement après le redémarrage. Plus d'informations [ici](documentation/fr/feature-timed-preset.md),
-> 5. **Précision accrue du contrôle de puissance** : Le seuil d'activation de la chaudière (`power_activation_threshold`) accepte maintenant des valeurs décimales (0.1, 0.5, etc.) pour un contrôle plus fin de la puissance d'activation. Cela offre une meilleure flexibilité pour optimiser votre consommation d'énergie. Plus d'informations [ici](documentation/fr/feature-power.md),
-> 6. **Améliorations de disponibilité des capteurs** : Meilleur support de la détermination de la disponibilité des capteurs de température en utilisant la métadonnée `last_updated` de Home Assistant, améliorant ainsi la détection de la perte de signal des capteurs,
-
-## Release 9.2
-> 1. Nouvelle façon de gérer les cycles de chauffe/arrêt pour les VTherm `over_switch`. L'algorithme actuel a une dérive dans le temps et les premiers cycles ne sont pas optimum. Ca perturbe le TPI et notamment l'auto-TPI. Le nouveau `Cycle Scheduler` résoud ces difficultés. Cette modification est totalement transparente pour vous,
-> 2. Un collecteur de logs. Vos demandes de support échouent souvent sur votre capacité à fournir des logs, sur la bonne période, ciblé sur le thermostat en erreur et au bon niveau de log. C'est particulièrement le cas des bugs difficilement reproductible. Le collecteur de logs vise à résoudre cette difficulté. Il collecte les logs pour vous en arrière plan dans le niveau le plus fin et une action (anciennement service) permet de les extraire dans un fichier. Vous pouvez alors les télécharger pour les joindre à votre demande de support. L'analyseur de logs associé au site web - lancé en 9.1 cf. ci-dessous - s'adapte pour être capable de digérer ces logs. Plus d'informations sur le collecteur de logs [ici](documentation/fr/feature-logs-collector.md),
-> 3. stabilisation de la 9.x. La version majeure 9 a amené beaucoup de changement qui ont générés quelques anomalies. Cette version apporte les dernières corrections liées à cette version 9.
-
-## Release 9.1
-> 1. Nouveau logo . Inspiré par les travaux de @Krzysztonek (voir [ici](https://github.com/jmcollin78/versatile_thermostat/pull/1598)), VTherm profite d'une nouvelle fonction de [HA 206.03](https://developers.home-assistant.io/blog/2026/02/24/brands-proxy-api/) pour changer de logo. Toute l'équipe espère qu'il vous plaira. Enjoy !
-> 2. Un site web réalisé par @bontiv va résoudre une des difficulté majeure de VTherm : la documentation. Ce site permet en plus d'analyser vos logs ! Donnez lui vos logs (en mode debug) et vous pourrez les analyser, zoomer sur un thermostat, sur une période, filter ce qui vous intéresse, ... Je vous laisse découvrir ce site en 1ère version : [Versatile Thermostat Web site](https://www.versatile-thermostat.org/). Un énorme merci à @bontiv pour cette belle réalisation.
-> 3. La publication en version officielle de l'auto-TPI. Cette fonction permet de déterminer par le calcul les meilleurs valeurs des coefficients du [TPI](documentation/fr/algorithms.md#lalgorithme-tpi). On peut saluer le travail incroyable de @KipK et de @gael1980 sur ce sujet. Ne faites pas l'économie de lire la documentation si vous souhaitez l'utiliser.
-> 4. VTherm se repose maintenant sur l'état remonté par équipements sous-jacents dans HA. Tant que tous les sous-jacents n'ont pas d'état connu dans HA, alors le VTherm est désactivé.
 
 L'historique des releases est accessible [ici](documentation/fr/releases.md)
 
@@ -143,7 +189,7 @@ Enjoy !
 
 # ⭐ Star history
 
-[![Star History Chart](https://api.star-history.com/svg?repos=jmcollin78/versatile_thermostat&type=Date)](https://star-history.com/#jmcollin78/versatile_thermostat&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=jmcollin78/versatile_thermostat&type=Date)](https://star-history.dera.page/#jmcollin78/versatile_thermostat&Date)
 
 # Les contributions sont les bienvenues !
 

@@ -31,11 +31,10 @@
           "auto_start_stop": "Auto Start und Stop",
           "valve_regulation": "Konfiguration Ventilsteuerung",
           "sync_device_internal_temp": "Synchronisierung der Gerätetemperatur",
+          "humidity": "Luftfeuchtigkeit",
           "lock": "Sperrenverwaltung",
           "heating_failure_detection": "Heizungsausfallerkennung",
           "auto_tpi_configuration": "Auto TPI - Konfiguration",
-          "auto_tpi_avg_settings": "Auto TPI - Durchschnitt",
-          "auto_tpi_ema_settings": "Auto TPI - EMA",
           "finalize": "Alles erledigt",
           "configuration_not_complete": "Konfiguration unvollständig"
         }
@@ -69,6 +68,7 @@
           "temp_max": "Zulässige Höchsttemperatur",
           "step_temperature": "Temperaturschritte",
           "device_power": "Geräteleistung",
+          "power_unit": "Leistungseinheit (für Geräteleistung)",
           "use_central_mode": "Kontrolle durch zentrale Stelle zulassen (zentrale Konfiguration erforderlich). Aktivieren, um die Steuerung des VTherm mit den ausgewählten Zentralmodus-Entities zu aktivieren.",
           "use_main_central_config": "Zusätzliche zentrale Konfiguration verwenden. Anwählen, wenn eine zusätzliche zentrale Konfiguration verwendet werden soll (Außentemperatur, Min, Max, Stufe, ...).",
           "used_by_controls_central_boiler": "Zentralheizung verwenden. Wenn angewählt, steuert dieses VTherm den zentralen Heizkessel."
@@ -80,7 +80,8 @@
           "step_temperature": "Temperaturschritt für die Einstellung der Zieltemperatur",
           "temperature_sensor_entity_id": "Entity-ID des Raumtemperatursensor",
           "last_seen_temperature_sensor_entity_id": "Entity-ID des Sensors, der das Datum und die Uhrzeit der letzten Datenübermittlung vom Temperatursensors angibt. Der Status muss im Format Datum Uhrzeit angegeben werden (z. B.: 2024-03-31T17:07:03+00:00).",
-          "external_temperature_sensor_entity_id": "Außentemperatursensor Entity-ID. Wird nicht verwendet, wenn zentrale Konfiguration gewählt wurde."
+          "external_temperature_sensor_entity_id": "Außentemperatursensor Entity-ID. Wird nicht verwendet, wenn zentrale Konfiguration gewählt wurde.",
+          "power_unit": "Leistungsverbrauchseinheit des Geräts"
         }
       },
       "features": {
@@ -108,6 +109,10 @@
           "auto_regulation_mode": "Selbstregelung",
           "auto_regulation_dtemp": "Regelungsschwelle",
           "auto_regulation_periode_min": "Mindestzeitraum Regelung",
+          "opening_threshold_degree": "Öffnungsschwelle",
+          "min_opening_degrees": "Minimaler Öffnungsweite",
+          "max_opening_degrees": "Maximale Öffnungsweite",
+          "max_closing_degree": "Maximale Schließweite",
           "auto_regulation_use_device_temp": "Interne Bezugstemperatur ausgleichen",
           "inverse_switch_command": "Umgekehrter Schalterbefehl",
           "auto_fan_mode": "Automatischer Lüftermodus",
@@ -125,6 +130,10 @@
           "auto_regulation_mode": "Selbstregulierung durch VTherm verwenden",
           "auto_regulation_dtemp": "Schwellenwert in ° (oder % bei Ventilen), unterhalb dessen die Regelung nicht aktiviert wird",
           "auto_regulation_periode_min": "Dauer in Minuten zwischen zwei Regelungsaktualisierungen",
+          "opening_threshold_degree": "Öffnungsschwelle des Ventils, unterhalb derer das Ventil als geschlossen gilt (und dann 'max_closing_degree' gilt)",
+          "min_opening_degrees": "Eine kommaseparierte Liste der Mindestöffnung. Standardwert ist 0. Beispiel: 20, 25, 30",
+          "max_opening_degrees": "Maximaler Öffnungsgrad für jedes zugeordnete Gerät, durch Kommas getrennt. Standardwert 100. Das Ventil öffnet sich niemals über diesen Wert hinaus. Beispiel: 80, 85, 90",
+          "max_closing_degree": "Maximale Schließung. Das Ventil wird niemals über diesen Wert hinaus geschlossen. Zum vollständigen Schliessen auf 100 einstellen.",
           "auto_regulation_use_device_temp": "Geräteinnentemperatur ausgleichen, zur Selbstregulierungsbeschleunigung (in den meisten Fällen nicht erforderlich)",
           "inverse_switch_command": "Schaltersteuerung umkehren für Installationen mit Pilotdraht und Diode.",
           "auto_fan_mode": "Automatisch Belüftung bei großen Abweichungen",
@@ -208,16 +217,18 @@
       },
       "power": {
         "title": "Powermanagement",
-        "description": "Wählt automatisch die Voreinstellung 'power', wenn der Energieverbrauch ein Maximum überschreitet.\nGibt die Entity-IDs der Sensoren an, die die Gesamtleistung und die maximal zulässige Leistung messen.\nGib anschließend die Leistung des Geräts an.\nAlle Sensoren und die Geräteleistung sollten die gleiche Einheit verwenden (kW oder W).",
+        "description": "Attribute für das Powermanagement.\nWählen Sie W oder kW für die Leistung jedes VTherm sowie W, kW oder Automatisch für die zentrale Konfiguration.\nDie Werte werden intern normalisiert, daher können W und kW sicher gemischt werden.",
         "data": {
           "power_sensor_entity_id": "Gesamtleistungssensor (Entity-ID)",
           "max_power_sensor_entity_id": "Sensor für maximale Leistung (Entity-ID)",
+          "power_unit": "Zentrale Leistungseinheit",
           "power_temp": "Temperatur bei Lastabwurf",
           "use_power_central_config": "Zentrales Powermanagement verwenden"
         },
         "data_description": {
           "power_sensor_entity_id": "Entity-ID des Gesamtleistungssensors der Wohnung/des Hauses",
           "max_power_sensor_entity_id": "Entity-ID des Maximalleistungssensors vor Lastabwurf",
+          "power_unit": "Wählen Sie die Leistungseinheit oder Automatisch, um sie automatisch vom Sensor zu erkennen",
           "power_temp": "Zieltemperatur bei Leistungsreduzierung",
           "use_power_central_config": "Aktivieren, zur Verwendung des zentralen Powermanagements. Deaktivieren, um eine spezifische Leistungskonfiguration für dieses VTherm zu verwenden."
         }
@@ -241,6 +252,7 @@
           "safety_min_on_percent": "Mindestprozentsatz der Leistung",
           "safety_default_on_percent": "Prozentuale Leistungsaufnahme im Sicherheitsmodus",
           "repair_incorrect_state": "Fehlerhafte Zustand reparieren",
+          "manual_override_duration_min": "Dauer der manuellen Übersteuerung (min)",
           "use_advanced_central_config": "Erweiterte zentrale Konfiguration verwenden"
         },
         "data_description": {
@@ -248,6 +260,7 @@
           "safety_min_on_percent": "Mindestprozentsatz für die Heizleistung, unterhalb dessen die Sicherheitsvoreinstellung niemals aktiviert wird.",
           "safety_default_on_percent": "Standardwert für den Heizungsprozentsatz im Sicherheitsmodus. 0 schaltet den Heizkörper im Sicherheitsmodus aus.",
           "repair_incorrect_state": "Repariert automatisch den fehlerhaften Zustand der zugrunde liegenden Entitäten, wenn dieser erkannt wird. Die Funktion sendet den gewünschten Befehl erneut, wenn der Zustand des zugrunde liegenden Geräts nicht den erwarteten Zustand erfüllt.",
+          "manual_override_duration_min": "Nach einer manuellen Temperaturänderung kehrt das VTherm nach dieser Dauer (in Minuten) zur vorherigen Voreinstellung zurück. 0 deaktiviert die Funktion.",
           "use_advanced_central_config": "Wenn aktiviert wird die zentrale erweiterte Konfiguration verwendet. Deaktivieren und Attribute eingeben um eine spezifische erweiterte Konfiguration zu verwenden."
         }
       },
@@ -295,42 +308,12 @@
         "title": "Auto TPI - Konfiguration",
         "description": "Allgemeine Parameter für das Auto-TPI-Lernen.",
         "data": {
-          "auto_tpi_learning_type": "Art des Lernens",
           "heater_heating_time": "Aufheizzeit (min)",
-          "heater_cooling_time": "Auskühlzeit (min)",
-          "auto_tpi_heating_rate": "Aufheizgeschwindigkeit ({unit}/h)",
-          "auto_tpi_aggressiveness": "Aggressivität",
-          "auto_tpi_enable_advanced_settings": "Erweiterte Einstellungen aktivieren"
+          "auto_tpi_continuous_kext": "Kontinuierliches Kext-lernen"
         },
         "data_description": {
-          "auto_tpi_learning_type": "Wähle 'Erkundung' für den ersten Start (gewichteter Durchschnitt, Gewicht 1) oder 'Feinabstimmung' für kontinuierliche Anpassungen (EWMA, Alpha 0,08).",
-          "heater_heating_time": "Zeit bis zum Erreichen der vollen Leistung (Minuten)",
-          "heater_cooling_time": "Abkühlzeit nach dem Ausschalten (Minuten)\n\n| Typ | Aufheizzeit | Abkühlzeit |\n| :--- | :--- | :--- |\n| Elektroheizkörper | 5 Min. | 7 Min. |\n| Wasserheizkörper | 15 Min. | 20 Min. |\n| Fußbodenheizung | 30 Min. | 45 Min. |",
-          "auto_tpi_heating_rate": "Temperaturanstiegskapazität des Heizkörpers ({unit} pro Stunde). Kann über den Aktionsdienst 'Kapazität kalibrieren' geschätzt werden.",
-          "auto_tpi_aggressiveness": "Skalierungsfaktor für die gelernten Koeffizienten (50-100 %). Niedrigere Werte führen zu konservativeren Koeffizienten und verringern das Risiko einer Überschreitung des Sollwerts.",
-          "auto_tpi_enable_advanced_settings": "Aktivieren Sie diese Option, um die Feinabstimmung der Parameter (Alpha, Abklingen, Gewicht) vorzunehmen."
-        }
-      },
-      "auto_tpi_avg_settings": {
-        "title": "Auto TPI - Gewichteter Durchschnitt",
-        "description": "Parameter für die gewichtete Durchschnittsmethode.",
-        "data": {
-          "auto_tpi_avg_initial_weight": "Anfangsgewicht"
-        },
-        "data_description": {
-          "auto_tpi_avg_initial_weight": "Gewichtung des Anfangs-/Vorherwerts bei der Durchschnittsberechnung"
-        }
-      },
-      "auto_tpi_ema_settings": {
-        "title": "Auto TPI - EWMA",
-        "description": "Parameter für die EWMA-Methode.\n\nEmpfehlungen :\n| Situation | Alpha (ema_alpha) | Abklingrate (ema_decay_rate) |\n| :--- | :--- | :--- |\n| Lernstart | 0.15 | 0.08 |\n| Lernabschluß | 0.08 | 0.12 |\n| Kontinuierliches Lernen | 0.05 | 0.02 |",
-        "data": {
-          "auto_tpi_ema_alpha": "Alpha",
-          "auto_tpi_ema_decay_rate": "Rückgangsrate"
-        },
-        "data_description": {
-          "auto_tpi_ema_alpha": "Glättungsfaktor (0-1). Höher = schnellere Anpassung",
-          "auto_tpi_ema_decay_rate": "Rate, mit der Alpha im Laufe der Zeit abnimmt (Stabilisierung)"
+          "heater_heating_time": "Zeit bis zum Erreichen der vollen Leistung (Minuten)\n\n| Typ | Aufheizzeit |\n| :--- | :--- |\n| Elektroheizkörper | 5 Min. |\n| Wasserheizkörper | 15 Min. |\n| Fußbodenheizung | 30 Min. |",
+          "auto_tpi_continuous_kext": "Kontrollkästchen aktivieren, um das kontinuierliche Lernen des externen Koeffizienten (Kext) außerhalb von AutoTPI-Sitzungen zu ermöglichen."
         }
       },
       "sync_device_internal_temp": {
@@ -343,6 +326,18 @@
         "data_description": {
           "sync_with_calibration": "Aktiviert, wird die Offset-Kalibrierung bei der Synchronisierung der Innentemperatur angewenden. Deaktiviert, wird die Temperatur direkt aus den ausgewählten Entities kopiert.",
           "sync_entity_ids": "Entitie-Liste, die zur Synchronisierung der internen Temperatur der zugeordneten Geräte verwendet werden. Es muss eine pro zugeordnetem Gerät vorhanden sein. Wenn es aktiviert ist, muss eine Kalibrierungsentität vorhanden sein, ansonsten eine Temperaturentity. Beides sind Entities vom Typ `number`."
+        }
+      },
+      "humidity": {
+        "title": "Luftfeuchtigkeit",
+        "description": "Externen Luftfeuchtigkeitssensor verwenden. Erkannter Sensor: {humidity_detected}",
+        "data": {
+          "use_humidity_feature": "Luftfeuchtigkeitssensor verwenden",
+          "humidity_sensor_entity_id": "Luftfeuchtigkeitssensor"
+        },
+        "data_description": {
+          "use_humidity_feature": "Deaktivieren Sie diese Option, um nur die Luftfeuchtigkeit der zugeordneten Klimaanlage zu verwenden.",
+          "humidity_sensor_entity_id": "Leer lassen, um den erkannten Sensor automatisch zu verwenden."
         }
       },
       "heating_failure_detection": {
@@ -379,6 +374,7 @@
       "min_opening_degrees_format": "Es wird eine Liste positiver Ganzzahlen erwartet, die durch Komma getrennte sind. Beispiel: 20, 25, 30",
       "max_opening_degrees_format": "Es wird eine Liste positiver Ganzzahlen zwischen 0 und der maximalen Ventilöffnung erwartet, die durch Kommas getrennt sind. Beispiel: 80, 85, 90",
       "min_max_opening_degrees_inconsistent": "Für jedes zugeordnete Gerät muss max_opening_degrees absolut größer als min_opening_degrees sein. Bitte die Konfiguration überprüfen.",
+      "valve_control_parameters_cardinality_incorrect": "Die Listen der minimalen und maximalen Öffnungsgrade dürfen nicht mehr Werte enthalten als Ventile konfiguriert sind",
       "vswitch_configuration_incorrect": "Die Konfiguration der Befehlsanpassung ist falsch. Sie ist für nicht umschaltbare Basiswerte erforderlich und muss das Format 'service_name[/attribut:wert]' haben. Weitere Informationen in der README-Datei."
     },
     "abort": {
@@ -416,6 +412,7 @@
           "auto_start_stop": "Auto Start/Stopp",
           "valve_regulation": "Ventilsteuerung",
           "sync_device_internal_temp": "Synchronisierung der Gerätetemperatur",
+          "humidity": "Luftfeuchtigkeit",
           "lock": "Sperrenverwaltung",
           "heating_failure_detection": "Heizungsausfallerkennung",
           "finalize": "Abschliessen",
@@ -490,6 +487,10 @@
           "auto_regulation_mode": "Selbstregelnd",
           "auto_regulation_dtemp": "Regelschwelle",
           "auto_regulation_periode_min": "Minimale Regelzeit",
+          "opening_threshold_degree": "Öffnungsschwelle",
+          "min_opening_degrees": "Minimaler Öffnungsweite",
+          "max_opening_degrees": "Maximale Öffnungsweite",
+          "max_closing_degree": "Maximale Schließweite",
           "auto_regulation_use_device_temp": "Ausgleich der Innentemperatur vom Gerät",
           "inverse_switch_command": "Umgekehrter Schaltbefehl",
           "auto_fan_mode": "Automatischer Lüfterbetrieb",
@@ -507,6 +508,10 @@
           "auto_regulation_mode": "Verwendung der Selbstregulierung durch VTherm",
           "auto_regulation_dtemp": "Der Schwellenwert in ° (oder % bei Ventilen), unter dem die Regelung nicht aktiviert wird",
           "auto_regulation_periode_min": "Dauer in Minuten zwischen zwei Regelungsaktualisierungen",
+          "opening_threshold_degree": "Öffnungsschwelle des Ventils, unterhalb derer das Ventil als geschlossen gilt (und dann 'max_closing_degree' gilt)",
+          "min_opening_degrees": "Eine kommaseparierte Liste der Mindestöffnung. Standardwert ist 0. Beispiel: 20, 25, 30",
+          "max_opening_degrees": "Maximaler Öffnungsgrad für jedes zugeordnete Gerät, durch Kommas getrennt. Standardwert 100. Das Ventil öffnet sich niemals über diesen Wert hinaus. Beispiel: 80, 85, 90",
+          "max_closing_degree": "Maximale Schließung. Das Ventil wird niemals über diesen Wert hinaus geschlossen. Zum vollständigen Schliessen auf 100 einstellen.",
           "auto_regulation_use_device_temp": "Ausgleich der eventuell vorhandenen Innentemperatur vom zugeordneten Gerät benutzen, zur Beschleunigung der Selbstregulierung (ist in den meisten Fällen nicht erforderlich)",
           "inverse_switch_command": "Kehrt die Schaltersteuerung bei Installationen mit Pilotdraht und Diode um.",
           "auto_fan_mode": "Aktiviert die Belüftung automatisch bei großen Abweichugnen.",
@@ -625,6 +630,7 @@
           "safety_min_on_percent": "Mindestleistungsanteil in Prozent",
           "safety_default_on_percent": "Prozentuale Leistungsaufnahme im Sicherheitsmodus",
           "repair_incorrect_state": "Fehlerhafte Zustand reparieren",
+          "manual_override_duration_min": "Dauer der manuellen Übersteuerung (min)",
           "use_advanced_central_config": "Erweiterte zentrale Konfiguration verwenden"
         },
         "data_description": {
@@ -634,6 +640,7 @@
           "safety_min_on_percent": "Mindestprozentsatz für die Heizleistung, unter der die Sicherheitsvoreinstellung niemals aktiviert wird.",
           "safety_default_on_percent": "Standardwert der Heizleistung in Prozent im Sicherheitsmodus. Auf 0 setzen, um den Heizkörper im Sicherheitsmodus auszuschalten.",
           "repair_incorrect_state": "Repariert automatisch den fehlerhaften Zustand der zugrunde liegenden Entitäten, wenn dieser erkannt wird. Die Funktion sendet den gewünschten Befehl erneut, wenn der Zustand des zugrunde liegenden Geräts nicht den erwarteten Zustand erfüllt.",
+          "manual_override_duration_min": "Nach einer manuellen Temperaturänderung kehrt das VTherm nach dieser Dauer (in Minuten) zur vorherigen Voreinstellung zurück. 0 deaktiviert die Funktion.",
           "use_advanced_central_config": "Aktivieren, um die erweiterte zentrale Konfiguration zu verwenden. Deaktivieren und Attribute eingeben, wenn eine separate erweiterte Konfiguration verwendet werden soll."
         }
       },
@@ -689,46 +696,28 @@
           "sync_entity_ids": "Entitie-Liste, die zur Synchronisierung der internen Temperatur der zugeordneten Geräte verwendet werden. Es muss eine pro zugeordnetem Gerät vorhanden sein. Wenn es aktiviert ist, muss eine Kalibrierungsentität vorhanden sein, ansonsten eine Temperaturentity. Beides sind Entities vom Typ `number`."
         }
       },
+      "humidity": {
+        "title": "Luftfeuchtigkeit - {name}",
+        "description": "Externen Luftfeuchtigkeitssensor verwenden. Erkannter Sensor: {humidity_detected}",
+        "data": {
+          "use_humidity_feature": "Luftfeuchtigkeitssensor verwenden",
+          "humidity_sensor_entity_id": "Luftfeuchtigkeitssensor"
+        },
+        "data_description": {
+          "use_humidity_feature": "Deaktivieren Sie diese Option, um nur die Luftfeuchtigkeit der zugeordneten Klimaanlage zu verwenden.",
+          "humidity_sensor_entity_id": "Leer lassen, um den erkannten Sensor automatisch zu verwenden."
+        }
+      },
       "auto_tpi_configuration": {
         "title": "Auto TPI - Konfiguration - {name}",
         "description": "Allgemeine Parameter für das Auto-TPI-Lernen.",
         "data": {
-          "auto_tpi_learning_type": "Art des Lernens",
-          "auto_tpi_heating_rate": "Aufheizrate ({unit}/h)",
           "heater_heating_time": "Aufheizzeit (min)",
-          "heater_cooling_time": "Abkühlzeit (min)",
-          "auto_tpi_aggressiveness": "Aggressivität",
-          "auto_tpi_enable_advanced_settings": "Erweiterte Einstellungen aktivieren"
+          "auto_tpi_continuous_kext": "Kontinuierliches Kext-lernen"
         },
         "data_description": {
-          "auto_tpi_learning_type": "Wähle 'Erkundung' für den ersten Start (gewichteter Durchschnitt, Gewicht 1) oder 'Feinabstimmung' für kontinuierliche Anpassungen (EWMA, Alpha 0,08).",
-          "auto_tpi_heating_rate": "Temperaturanstiegskapazität des Heizkörpers ({unit} pro Stunde). Kann über den Aktionsdienst 'Kapazität kalibrieren' geschätzt werden.",
-          "heater_heating_time": "Zeit bis zum Erreichen der vollen Leistung (Minuten)",
-          "heater_cooling_time": "Abkühlzeit nach dem Ausschalten (Minuten)\n\n| Typ | Aufheizzeit | Abkühlzeit |\n| :--- | :--- | :--- |\n| Elektroheizkörper | 5 Min. | 7 Min. |\n| Wasserheizkörper | 15 Min. | 20 Min. |\n| Fußbodenheizung | 30 Min. | 45 Min. |",
-          "auto_tpi_aggressiveness": "Skalierungsfaktor für die gelernten Koeffizienten (50–100 %). Niedrigere Werte führen zu konservativeren Koeffizienten und verringern das Risiko einer Überschreitung des Sollwerts.",
-          "auto_tpi_enable_advanced_settings": "Kontrollkästchen aktivieren, um die Parameter des ausgewählten Algorithmus zu ändern."
-        }
-      },
-      "auto_tpi_avg_settings": {
-        "title": "Auto TPI - Gewichteter Durchschnitt - {name}",
-        "description": "Paremeter für die 'Gewichteter Durchschnitt'-Methode",
-        "data": {
-          "auto_tpi_calculation_method": "Initialgewicht"
-        },
-        "data_description": {
-          "auto_tpi_avg_initial_weight": "Anfängliche Gewichtung der vorhandenen Koeffizienten bei der Berechnung des Durchschnitts (typischerweise 1-50). Je höher die Gewichtung, desto langsamer und stabiler ist der Lernprozess."
-        }
-      },
-      "auto_tpi_ema_settings": {
-        "title": "Auto TPI - EWMA - {name}",
-        "description": "Parameter für die EWMA-Methode.\n\nEmpfehlungen:\n| Situation | Alpha (ema_alpha) | Abklingrate (ema_decay_rate) |\n| :--- | :--- | :--- |\n| Anfängliches Lernen | 0,15 | 0,08 |\n| Endgültiges Lernen | 0,08 | 0,12 |\n| Kontinuierliches Lernen | 0,05 | 0,02 |",
-        "data": {
-          "auto_tpi_ema_alpha": "Alpha",
-          "auto_tpi_ema_decay_rate": "Rückgangsrate"
-        },
-        "data_description": {
-          "auto_tpi_ema_alpha": "Glättungsfaktor (0-1). Höher = schnellere Anpassung",
-          "auto_tpi_ema_decay_rate": "Rate, mit der Alpha im Laufe der Zeit abnimmt (Stabilisierung)"
+          "heater_heating_time": "Zeit bis zum Erreichen der vollen Leistung (Minuten)\n\n| Typ | Aufheizzeit |\n| :--- | :--- |\n| Elektroheizkörper | 5 Min. |\n| Wasserheizkörper | 15 Min. |\n| Fußbodenheizung | 30 Min. |",
+          "auto_tpi_continuous_kext": "Kontrollkästchen aktivieren, um das kontinuierliche Lernen des externen Koeffizienten (Kext) außerhalb von AutoTPI-Sitzungen zu ermöglichen."
         }
       },
       "heating_failure_detection": {
@@ -765,6 +754,7 @@
       "min_opening_degrees_format": "Es wird eine Liste positiver Ganzzahlen erwartet, die durch Komma getrennte sind. Beispiel: 20, 25, 30",
       "max_opening_degrees_format": "Es wird eine Liste positiver Ganzzahlen zwischen 0 und der maximalen Ventilöffnung erwartet, die durch Kommas getrennt sind. Beispiel: 80, 85, 90",
       "min_max_opening_degrees_inconsistent": "Für jedes zugeordnete Gerät muss max_opening_degrees absolut größer als min_opening_degrees sein. Bitte die Konfiguration überprüfen.",
+      "valve_control_parameters_cardinality_incorrect": "Die Listen der minimalen und maximalen Öffnungsgrade dürfen nicht mehr Werte enthalten als Ventile konfiguriert sind",
       "vswitch_configuration_incorrect": "Die Konfiguration der Befehlsanpassung ist falsch. Sie ist für nicht umschaltbare Basiswerte erforderlich und muss das Format 'service_name[/attribut:wert]' haben. Weitere Informationen dazu in der README-Datei."
     },
     "abort": {
@@ -776,7 +766,7 @@
       "options": {
         "thermostat_central_config": "Zentrale Konfiguration",
         "thermostat_over_switch": "Thermostat an einem Schalter",
-        "thermostat_over_climate": "Thermostat an einem Thermostat",
+        "thermostat_over_climate": "Thermostat mittels Thermostat/Klimaanlage",
         "thermostat_over_valve": "Thermostat an einem Ventil"
       }
     },
@@ -825,16 +815,17 @@
         "auto_start_stop_fast": "Schnell"
       }
     },
-    "auto_tpi_calculation_method": {
+    "power_unit": {
       "options": {
-        "average": "Durchschnitt",
-        "ema": "Exponentialer gleitender Durchschnitt (EMA)"
+        "w": "Watt (W)",
+        "kw": "Kilowatt (kW)"
       }
     },
-    "auto_tpi_learning_type": {
+    "central_power_unit": {
       "options": {
-        "discovery": "Erkundung",
-        "fine_tuning": "Feinjustierung"
+        "w": "Watt (W)",
+        "kw": "Kilowatt (kW)",
+        "auto": "Automatisch (automatische Erkennung vom Sensor)"
       }
     }
   },
@@ -877,6 +868,55 @@
       },
       "central_boiler_state": {
         "name": "Zentralheizungskessel"
+      }
+    },
+    "sensor": {
+      "energy": {
+        "name": "Energie"
+      },
+      "mean_power_cycle": {
+        "name": "Mittlere Zyklusleistung"
+      },
+      "power_percent": {
+        "name": "Leistungsanteil"
+      },
+      "auto_tpi_learning": {
+        "name": "Auto-TPI-Lernstatus",
+        "state": {
+          "disabled": "Deaktiviert",
+          "active": "Aktiv",
+          "off": "Aus"
+        }
+      },
+      "valve_open_percent": {
+        "name": "Ventilöffnungsgrad"
+      },
+      "on_time": {
+        "name": "Einschaltzeit"
+      },
+      "off_time": {
+        "name": "Ausschaltzeit"
+      },
+      "last_temperature_date": {
+        "name": "Zeitpunkt der letzten Temperaturmessung"
+      },
+      "last_external_temperature_date": {
+        "name": "Zeitpunkt der letzten Außentemperaturmessung"
+      },
+      "temperature_slope": {
+        "name": "Temperaturänderungsrate"
+      },
+      "regulated_temperature": {
+        "name": "Geregelte Temperatur"
+      },
+      "ema_temperature": {
+        "name": "EMA-Temperatur"
+      },
+      "nb_device_active_boiler": {
+        "name": "Anzahl aktiver Geräte für Heizkessel"
+      },
+      "total_power_active_boiler": {
+        "name": "Gesamte aktive Leistung für Heizkessel"
       }
     },
     "number": {
@@ -928,6 +968,10 @@
     }
   },
   "services": {
+    "set_hvac_mode_sleep": {
+      "name": "HVAC-Modus auf Ruhemodus setzen",
+      "description": "Versetzt einen VTherm in den saisonalen Ruhemodus. Er wird als ausgeschaltet angezeigt und sendet bei over_climate mit direkter Ventilregelung und over_valve eine rohe Ventilöffnungsanforderung von 100 %. Die physische Öffnung unterliegt weiterhin der konfigurierten Ventilsteuerung und den Grenzen der number-Entity."
+    },
     "set_auto_tpi_mode": {
       "name": "Auto-TPI-Modus einstellen",
       "description": "Aktiviert oder deaktiviert den Auto-TPI-Lernmodus.",
@@ -939,36 +983,6 @@
         "reinitialise": {
           "name": "Lern-Daten zurücksetzen",
           "description": "Alle Lerndaten bei Aktivierung des Auto-TPI-Modus zurücksetzen (Standardwert: true)"
-        }
-      }
-    },
-    "reset_auto_tpi_capacities": {
-      "name": "Auto-TPI-Funktionen zurücksetzen",
-      "description": "Setzt die maximalen Heiz- und Kühlkapazitäten auf 1,0 °C/h zurück. Die erlernten Koeffizienten werden NICHT zurückgesetzt."
-    },
-    "auto_tpi_calibrate_capacity": {
-      "name": "Auto-TPI-Kapazitätskalibrierung",
-      "description": "Kalibriert die Heiz-/Kühlleistung (in °C/Stunde) mithilfe einer linearen Regression auf Basis der historischen Daten der Entity. Die erlernten TPI-Koeffizienten werden NICHT aktualisiert.",
-      "fields": {
-        "start_date": {
-          "name": "Startdatum des Verlaufs",
-          "description": "Datum, ab dem der Verlauf abgerufen werden soll (standardmäßig sind es 30 Tage)"
-        },
-        "end_date": {
-          "name": "Enddatum des Verlaufs",
-          "description": "Datum, bis zu dem der Verlauf abgerufen werden soll (Standardwert: jetzt)"
-        },
-        "hvac_mode": {
-          "name": "HVAC-Modus",
-          "description": "Welcher Modus soll kalibriert werden (Heizung oder Kühlung)?"
-        },
-        "save_to_config": {
-          "name": "Konfiguration speichern",
-          "description": "Die berechnete Kapazität auf die Auto-TPI-Konfiguration anwenden"
-        },
-        "min_power_threshold": {
-          "name": "Mindestleistungsschwelle",
-          "description": "Mindestprozentsatz der Leistung, ab dem ein Zyklus als gesättigt gilt (Standardwert 95 %). Niedrigere Werte umfassen mehr Zyklen, können jedoch weniger genau sein."
         }
       }
     },
@@ -1013,11 +1027,25 @@
           "description": "Der optionale Sperrcode"
         }
       }
+    },
+    "download_logs": {
+      "name": "Download logs",
+      "description": "Gefilterte Protokolle für eine VTherm-Entität erfassen und herunterladen.",
+      "fields": {
+        "log_level": {
+          "name": "Log level",
+          "description": "Mindestprotokollstufe für die Erfassung"
+        },
+        "period_start": {
+          "name": "Period start",
+          "description": "Erfassungszeitraum Start"
+        },
+        "period_end": {
+          "name": "Period end",
+          "description": "Erfassungszeitraum Ende"
+        }
+      }
     }
   },
-  "exceptions": {
-    "auto_tpi_learning_stopped": {
-      "message": "Das Auto-TPI-Lernen für {name} wurde angehalten, da drei aufeinanderfolgende Fehler festgestellt wurden. Grund: {reason}. Bitte überprüfen Sie Ihre Konfiguration."
-    }
-  }
+  "exceptions": {}
 }

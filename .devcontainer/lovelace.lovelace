@@ -8,7 +8,6 @@
       "views": [
         {
           "type": "sections",
-          "max_columns": 5,
           "title": "Synthèse",
           "path": "default_view",
           "icon": "mdi:alarm-panel",
@@ -58,6 +57,9 @@
                         },
                         {
                           "entity": "input_boolean.fake_window_sensor1"
+                        },
+                        {
+                          "entity": "input_boolean.inhibition"
                         }
                       ]
                     },
@@ -191,82 +193,146 @@
                   "heading": "Nouvelle section"
                 },
                 {
-                  "type": "custom:versatile-thermostat-ui-card",
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
                   "entity": "climate.thermostat_switch_1",
-                  "set_current_as_main": true,
-                  "disable_circle": true,
-                  "disable_menu": true,
-                  "disable_target_icon": false,
-                  "allow_lock_toggle": true
-                },
-                {
-                  "type": "history-graph",
-                  "entities": [
-                    {
-                      "entity": "input_boolean.fake_heater_switch1"
-                    },
-                    {
-                      "entity": "sensor.thermostat_switch_1_temperature_slope"
-                    },
-                    {
-                      "entity": "sensor.thermostat_switch_1_on_time"
-                    }
+                  "grid_options": {
+                    "rows": "auto",
+                    "columns": 18
+                  },
+                  "badges": [
+                    "binary_sensor.thermostat_switch_1_window_state",
+                    "binary_sensor.thermostat_switch_1_overpowering_state",
+                    "binary_sensor.thermostat_switch_1_inhibition",
+                    "sensor.thermostat_switch_1_power_percent"
                   ],
-                  "title": "Cycle Switch1",
-                  "hours_to_show": 1
+                  "vtherm": true
                 },
                 {
-                  "type": "custom:versatile-thermostat-ui-card",
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
                   "entity": "climate.thermostat_climate_2",
-                  "disable_circle": true,
-                  "disable_autoStartStop": false,
-                  "autoStartStopEnableEntity": "switch.thermostat_climate_2_enable_auto_start_stop",
-                  "set_current_as_main": true
+                  "badges": [
+                    "sensor.thermostat_climate_2_regulated_temperature"
+                  ],
+                  "grid_options": {
+                    "columns": 18
+                  },
+                  "vtherm": true
                 },
                 {
-                  "type": "custom:versatile-thermostat-ui-card",
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
                   "entity": "climate.thermostat_ac1",
-                  "set_current_as_main": true,
-                  "disable_circle": true
-                }
-              ]
-            },
-            {
-              "type": "grid",
-              "cards": [
+                  "badges": [
+                    "sensor.thermostat_climate_2_regulated_temperature",
+                    "binary_sensor.thermostat_climate_2_window_state"
+                  ],
+                  "grid_options": {
+                    "columns": 18
+                  },
+                  "vtherm": true
+                },
+                {
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
+                  "entity": "climate.multi_climate",
+                  "grid_options": {
+                    "columns": 18
+                  },
+                  "vtherm": true
+                },
+                {
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
+                  "entity": "climate.multi_switch",
+                  "badges": [
+                    "sensor.thermostat_climate_2_regulated_temperature",
+                    "binary_sensor.thermostat_climate_2_window_state"
+                  ],
+                  "grid_options": {
+                    "columns": 18
+                  },
+                  "vtherm": true
+                },
+                {
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
+                  "entity": "climate.sonoff_trvzb",
+                  "grid_options": {
+                    "columns": 18
+                  },
+                  "vtherm": true,
+                  "badges": [
+                    "sensor.sonoff_trvzb_power_percent"
+                  ]
+                },
+                {
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
+                  "entity": "climate.empty_thermostast",
+                  "badges": [
+                    "sensor.empty_thermostast_power_percent"
+                  ],
+                  "grid_options": {
+                    "columns": 18
+                  },
+                  "vtherm": true
+                },
+                {
+                  "show_fan": true,
+                  "show_preset": true,
+                  "show_swing": false,
+                  "layout": "compact",
+                  "type": "custom:holm-climate-card",
+                  "entity": "climate.thermostat_valve",
+                  "badges": [
+                    "sensor.thermostat_valve_power_percent"
+                  ],
+                  "grid_options": {
+                    "columns": 18
+                  },
+                  "vtherm": true
+                },
                 {
                   "type": "heading",
                   "heading": "Nouvelle section"
                 },
                 {
-                  "type": "custom:versatile-thermostat-ui-card",
-                  "entity": "climate.multi_switch",
-                  "set_current_as_main": true,
-                  "disable_circle": true
-                },
-                {
-                  "type": "custom:versatile-thermostat-ui-card",
-                  "entity": "climate.multi_climate",
-                  "autoStartStopEnableEntity": "switch.multi_climate_enable_auto_start_stop",
-                  "disable_timed_preset": false,
-                  "use_timed_preset_select": true
-                },
-                {
-                  "type": "custom:versatile-thermostat-ui-card",
-                  "entity": "climate.sonoff_trvzb",
-                  "set_current_as_main": true,
-                  "disable_circle": true,
-                  "use_manual_duration_input": true
-                },
-                {
                   "type": "vertical-stack",
                   "cards": [
                     {
-                      "type": "custom:versatile-thermostat-ui-card",
+                      "show_fan": true,
+                      "show_preset": true,
+                      "show_swing": false,
+                      "layout": "compact",
+                      "type": "custom:holm-climate-card",
                       "entity": "climate.thermostat_select",
-                      "disable_circle": true,
-                      "set_current_as_main": true,
-                      "name": "Th. Switch over select"
+                      "vtherm": true,
+                      "badges": [
+                        "sensor.thermostat_select_power_percent"
+                      ]
                     },
                     {
                       "type": "tile",
@@ -312,40 +378,16 @@
                   "type": "vertical-stack",
                   "cards": [
                     {
-                      "type": "custom:versatile-thermostat-ui-card",
-                      "entity": "climate.thermostat_switch_over_climate",
-                      "disable_circle": true,
-                      "set_current_as_main": true,
-                      "name": "Th. Switch over climate"
-                    },
-                    {
-                      "type": "entity",
-                      "entity": "climate.underlying_switch_climate",
-                      "state_color": false,
-                      "grid_options": {
-                        "columns": "full"
-                      }
-                    },
-                    {
-                      "type": "history-graph",
-                      "entities": [
-                        {
-                          "entity": "climate.underlying_switch_climate"
-                        }
-                      ],
-                      "hours_to_show": 1
-                    }
-                  ]
-                },
-                {
-                  "type": "vertical-stack",
-                  "cards": [
-                    {
-                      "type": "custom:versatile-thermostat-ui-card",
+                      "show_fan": true,
+                      "show_preset": true,
+                      "show_swing": false,
+                      "layout": "compact",
+                      "type": "custom:holm-climate-card",
                       "entity": "climate.inversed_th_over_switch",
-                      "disable_circle": true,
-                      "set_current_as_main": true,
-                      "name": "Th. inversed Switch"
+                      "vtherm": true,
+                      "badges": [
+                        "sensor.inversed_th_over_switch_power_percent"
+                      ]
                     },
                     {
                       "type": "tile",
@@ -373,50 +415,43 @@
                       "hours_to_show": 1
                     }
                   ]
-                }
-              ]
-            },
-            {
-              "type": "grid",
-              "cards": [
-                {
-                  "type": "heading",
-                  "heading": "Nouvelle section"
                 },
                 {
-                  "type": "custom:versatile-thermostat-ui-card",
-                  "entity": "climate.empty_thermostast",
-                  "set_current_as_main": true,
-                  "disable_circle": true
-                },
-                {
-                  "type": "custom:versatile-thermostat-ui-card",
-                  "entity": "climate.thermostat_valve",
-                  "set_current_as_main": true,
-                  "disable_circle": true
-                },
-                {
-                  "type": "entities",
-                  "entities": [
+                  "type": "vertical-stack",
+                  "cards": [
                     {
-                      "entity": "input_boolean.fake_heater_4switch1"
+                      "show_fan": true,
+                      "show_preset": true,
+                      "show_swing": false,
+                      "layout": "compact",
+                      "type": "custom:holm-climate-card",
+                      "entity": "climate.thermostat_switch_over_climate",
+                      "vtherm": true,
+                      "badges": [
+                        "sensor.thermostat_switch_over_climate_power_percent"
+                      ]
                     },
                     {
-                      "entity": "input_boolean.fake_heater_4switch2"
+                      "type": "entity",
+                      "entity": "climate.underlying_switch_climate",
+                      "state_color": false,
+                      "grid_options": {
+                        "columns": "full"
+                      }
                     },
                     {
-                      "entity": "input_boolean.fake_heater_4switch3"
-                    },
-                    {
-                      "entity": "input_boolean.fake_heater_4switch4"
-                    },
-                    {
-                      "entity": "sensor.multi_switch_mean_power_cycle"
+                      "type": "history-graph",
+                      "entities": [
+                        {
+                          "entity": "climate.underlying_switch_climate"
+                        }
+                      ],
+                      "hours_to_show": 1
                     }
-                  ],
-                  "title": "Multi-switch"
+                  ]
                 }
-              ]
+              ],
+              "column_span": 3
             },
             {
               "type": "grid",
@@ -481,7 +516,9 @@
               ]
             }
           ],
-          "cards": []
+          "cards": [],
+          "dense_section_placement": true,
+          "max_columns": 5
         },
         {
           "path": "switch",
@@ -543,6 +580,9 @@
                         },
                         {
                           "entity": "input_boolean.fake_window_sensor1"
+                        },
+                        {
+                          "entity": "input_boolean.inhibition"
                         }
                       ]
                     },
@@ -860,6 +900,22 @@
                   "grid_options": {
                     "columns": "full"
                   }
+                },
+                {
+                  "type": "history-graph",
+                  "entities": [
+                    {
+                      "entity": "input_boolean.fake_heater_switch1"
+                    },
+                    {
+                      "entity": "sensor.thermostat_switch_1_temperature_slope"
+                    },
+                    {
+                      "entity": "sensor.thermostat_switch_1_on_time"
+                    }
+                  ],
+                  "title": "Cycle Switch1",
+                  "hours_to_show": 1
                 }
               ]
             }
@@ -927,6 +983,9 @@
                         },
                         {
                           "entity": "input_boolean.fake_window_sensor1"
+                        },
+                        {
+                          "entity": "input_boolean.inhibition"
                         }
                       ]
                     },
@@ -1032,24 +1091,26 @@
                 {
                   "type": "custom:versatile-thermostat-ui-card",
                   "entity": "climate.thermostat_climate_2",
-                  "disable_window": false,
-                  "disable_heat": false,
-                  "disable_menu": false,
-                  "disable_off": false,
+                  "autoStartStopEnableEntity": "switch.thermostat_climate_2_enable_auto_start_stop",
+                  "theme": "vtherm",
+                  "name": "Thermostat climate 2",
+                  "autoStartStopStopModeEntity": "select.thermostat_climate_2_auto_start_stop_stop_mode",
+                  "autoFanEnableEntity": "switch.thermostat_climate_2_auto_fan",
+                  "disable_name": false,
                   "disable_safety_warning": false,
                   "set_current_as_main": true,
-                  "disable_buttons": false,
-                  "disable_name": false,
-                  "disable_auto_fan_infos": false,
+                  "show_humidity": true,
+                  "disable_window": false,
                   "disable_autoStartStop": false,
-                  "disable_circle": true,
-                  "autoStartStopEnableEntity": "switch.thermostat_climate_2_enable_auto_start_stop",
-                  "theme": "gunmalmg",
-                  "name": "Thermostat climate 2"
+                  "disable_heat": false,
+                  "disable_off": false,
+                  "disable_menu": false,
+                  "disable_buttons": false,
+                  "disable_auto_fan_infos": false
                 },
                 {
                   "type": "thermostat",
-                  "entity": "climate.underlying_thermostat2"
+                  "entity": "climate.hvac"
                 },
                 {
                   "show_name": true,
@@ -1089,6 +1150,9 @@
                     },
                     {
                       "entity": "sensor.thermostat_climate_2_ema_temperature"
+                    },
+                    {
+                      "entity": "sensor.thermostat_climate_2_auto_fan_current_fan_mode"
                     }
                   ],
                   "title": "Thermostat Climate 2",
@@ -1271,6 +1335,9 @@
                         },
                         {
                           "entity": "input_boolean.fake_window_sensor1"
+                        },
+                        {
+                          "entity": "input_boolean.inhibition"
                         }
                       ]
                     },
@@ -1376,17 +1443,18 @@
                 {
                   "type": "custom:versatile-thermostat-ui-card",
                   "entity": "climate.thermostat_valve",
-                  "disable_window": false,
-                  "disable_heat": false,
-                  "disable_menu": false,
-                  "disable_off": false,
+                  "disable_name": false,
                   "disable_safety_warning": false,
                   "set_current_as_main": true,
-                  "disable_buttons": false,
-                  "disable_name": false,
-                  "disable_auto_fan_infos": false,
+                  "show_humidity": true,
+                  "disable_window": false,
                   "disable_autoStartStop": false,
-                  "disable_circle": true
+                  "disable_heat": false,
+                  "disable_off": false,
+                  "disable_menu": false,
+                  "disable_buttons": false,
+                  "disable_auto_fan_infos": false,
+                  "theme": "classic"
                 },
                 {
                   "type": "gauge",
@@ -1617,6 +1685,9 @@
                     },
                     {
                       "entity": "input_boolean.fake_window_sensor1"
+                    },
+                    {
+                      "entity": "input_boolean.inhibition"
                     }
                   ]
                 },
@@ -1915,6 +1986,9 @@
                     },
                     {
                       "entity": "input_boolean.fake_window_sensor1"
+                    },
+                    {
+                      "entity": "input_boolean.inhibition"
                     }
                   ]
                 },
@@ -2259,6 +2333,9 @@
                     },
                     {
                       "entity": "input_boolean.fake_window_sensor1"
+                    },
+                    {
+                      "entity": "input_boolean.inhibition"
                     }
                   ]
                 },
@@ -2524,6 +2601,9 @@
                         },
                         {
                           "entity": "input_boolean.fake_window_sensor1"
+                        },
+                        {
+                          "entity": "input_boolean.inhibition"
                         }
                       ]
                     },
@@ -2908,6 +2988,9 @@
                         },
                         {
                           "entity": "input_boolean.fake_window_sensor1"
+                        },
+                        {
+                          "entity": "input_boolean.inhibition"
                         }
                       ]
                     },
@@ -3143,6 +3226,9 @@
                         },
                         {
                           "entity": "input_boolean.fake_window_sensor1"
+                        },
+                        {
+                          "entity": "input_boolean.inhibition"
                         }
                       ]
                     },

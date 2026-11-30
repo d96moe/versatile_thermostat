@@ -8,17 +8,18 @@ import logging
 
 from datetime import datetime, timedelta
 
-from unittest.mock import patch, MagicMock, PropertyMock
+from unittest.mock import patch, AsyncMock, MagicMock, PropertyMock
 
-from homeassistant.const import STATE_ON, STATE_OFF
+from homeassistant.const import STATE_ON, STATE_OFF, UnitOfPower
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
 from homeassistant.components.climate import DOMAIN as CLIMATE_DOMAIN
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.versatile_thermostat.thermostat_switch import (
     ThermostatOverSwitch,
@@ -36,6 +37,12 @@ from custom_components.versatile_thermostat.vtherm_central_api import VersatileT
 from custom_components.versatile_thermostat.binary_sensor import (
     CentralBoilerBinarySensor,
 )
+from custom_components.versatile_thermostat.feature_central_boiler_manager import (
+    FeatureCentralBoilerManager,
+)
+from custom_components.versatile_thermostat.number import (
+    ActivateBoilerPowerThresholdNumber,
+)
 
 from custom_components.versatile_thermostat.sensor import NbActiveDeviceForBoilerSensor, TotalPowerActiveDeviceForBoilerSensor
 
@@ -43,6 +50,108 @@ from .commons import *  # pylint: disable=wildcard-import, unused-wildcard-impor
 from .const import *  # pylint: disable=wildcard-import, unused-wildcard-import
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def test_total_power_active_boiler_sensor_converts_to_central_unit(
+    hass: HomeAssistant,
+):
+    """The boiler sensor must expose its internal Watts total in the central unit."""
+    from custom_components.versatile_thermostat.feature_central_power_manager import (
+        FeatureCentralPowerManager,
+    )
+
+    async def refresh_central_boiler_attributes():
+        return None
+
+    central_power_manager = FeatureCentralPowerManager(hass, MagicMock())
+    central_power_manager._power_unit_config = POWER_UNIT_KILO_WATT
+    api = MagicMock()
+    api.central_power_manager = central_power_manager
+    api.central_boiler_manager.refresh_central_boiler_custom_attributes = refresh_central_boiler_attributes
+
+    first_entity = MagicMock()
+    first_entity.name = "1500 W heater"
+    first_entity.power_manager.mean_cycle_power = 1500.0
+    first_entity.activable_underlying_entities = [MagicMock(entity_id="switch.first")]
+    second_entity = MagicMock()
+    second_entity.name = "2 kW heater"
+    second_entity.power_manager.mean_cycle_power = 2000.0
+    second_entity.activable_underlying_entities = [MagicMock(entity_id="switch.second")]
+
+    sensor = object.__new__(TotalPowerActiveDeviceForBoilerSensor)
+    sensor._hass = hass
+    sensor._entities = [first_entity, second_entity]
+    sensor._attr_translation_key = None
+    sensor._attr_name = "Total active power for boiler"
+    sensor.async_write_ha_state = MagicMock()
+
+    with patch(
+        "custom_components.versatile_thermostat.sensor.VersatileThermostatAPI.get_vtherm_api",
+        return_value=api,
+    ):
+        await sensor.calculate_total_power(None)
+        assert sensor.native_unit_of_measurement == UnitOfPower.KILO_WATT
+
+    assert sensor._attr_native_value == 3.5
+    assert sensor._attr_active_device_ids == ["switch.first", "switch.second"]
+
+
+async def test_central_boiler_power_threshold_uses_the_sensor_unit(
+    hass: HomeAssistant,
+) -> None:
+    """A central kW value must be compared to a kW boiler threshold."""
+    central_boiler_manager = FeatureCentralBoilerManager(hass, MagicMock())
+    central_boiler_manager._total_power_active_entity = MagicMock(
+        native_value=1.5,
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+    )
+    central_boiler_manager._total_power_active_threshold_number_entity = MagicMock(
+        native_value=1.0,
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+    )
+
+    assert central_boiler_manager.is_total_power_active_for_boiler_exceeded is True
+
+    central_boiler_manager._total_power_active_threshold_number_entity.native_value = 2.0
+
+    assert central_boiler_manager.is_total_power_active_for_boiler_exceeded is False
+
+
+async def test_boiler_power_threshold_restores_legacy_watts_in_kilowatts(
+    hass: HomeAssistant,
+) -> None:
+    """A historical W threshold is converted when the central unit is now kW."""
+    api = MagicMock()
+    api.central_power_manager.power_unit = UnitOfPower.KILO_WATT
+    number = ActivateBoilerPowerThresholdNumber(hass, "id", "name", {CONF_NAME: "name"})
+    old_state = MagicMock(state="1000", attributes={})
+
+    with (
+        patch(
+            "custom_components.versatile_thermostat.number.VersatileThermostatAPI.get_vtherm_api",
+            return_value=api,
+        ),
+        patch.object(number, "async_get_last_state", AsyncMock(return_value=old_state)),
+    ):
+        await number.async_added_to_hass()
+
+        assert number.native_unit_of_measurement == UnitOfPower.KILO_WATT
+        assert number.native_value == 1.0
+
+
+async def test_central_boiler_logs_missing_entities(hass: HomeAssistant, caplog):
+    """The incomplete-manager warning names every entity that is not registered."""
+    manager = FeatureCentralBoilerManager(hass, MagicMock())
+    manager._is_configured = True
+    manager._nb_active_device_threshold_number_entity = MagicMock(entity_id="number.central_configuration_number_activation_threshold")
+    manager._nb_active_device_number_entity = MagicMock(entity_id="sensor.central_configuration_number_of_active_devices_for_boiler")
+
+    with caplog.at_level(logging.WARNING):
+        assert manager._get_all_boiler_entity_ids(force=True) == []
+
+    assert "Found only 2/4 entities" in caplog.text
+    assert "Missing entities: power activation threshold, total active power" in caplog.text
+
 
 async def test_add_a_central_config_with_boiler(
     hass: HomeAssistant,
@@ -204,12 +313,12 @@ async def test_update_central_boiler_state_simple(
     assert boiler_binary_sensor is not None
     assert boiler_binary_sensor.state == STATE_OFF
 
-    nb_device_active_sensor: NbActiveDeviceForBoilerSensor = search_entity(hass, "sensor.nb_device_active_for_boiler", "sensor")
+    nb_device_active_sensor: NbActiveDeviceForBoilerSensor = search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")
     assert nb_device_active_sensor is not None
     assert nb_device_active_sensor.state == 0
     assert nb_device_active_sensor.active_device_ids == []
 
-    total_power_active_sensor: TotalPowerActiveDeviceForBoilerSensor = search_entity(hass, "sensor.total_power_active_for_boiler", "sensor")
+    total_power_active_sensor: TotalPowerActiveDeviceForBoilerSensor = search_entity(hass, "sensor.central_configuration_total_active_power_for_boiler", "sensor")
     assert total_power_active_sensor is not None
     assert total_power_active_sensor.state == 0
     assert total_power_active_sensor.active_device_ids == []
@@ -432,14 +541,12 @@ async def test_update_central_boiler_state_multiple(
     api.central_boiler_manager._set_total_power_active_threshold(1000)
     await hass.async_block_till_done()
 
-    nb_device_active_sensor: NbActiveDeviceForBoilerSensor = search_entity(
-        hass, "sensor.nb_device_active_for_boiler", "sensor"
-    )
+    nb_device_active_sensor: NbActiveDeviceForBoilerSensor = search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")
     assert nb_device_active_sensor is not None
     assert nb_device_active_sensor.state == 0
     assert nb_device_active_sensor.active_device_ids == []
 
-    total_power_active_sensor: TotalPowerActiveDeviceForBoilerSensor = search_entity(hass, "sensor.total_power_active_for_boiler", "sensor")
+    total_power_active_sensor: TotalPowerActiveDeviceForBoilerSensor = search_entity(hass, "sensor.central_configuration_total_active_power_for_boiler", "sensor")
     assert total_power_active_sensor is not None
     assert total_power_active_sensor.state == 0
     assert total_power_active_sensor.active_device_ids == []
@@ -715,16 +822,41 @@ async def test_update_central_boiler_state_multiple(
 
 
 # @pytest.mark.skip(reason="This test don't work when execute in // of other tests. It should be run alone")
+@pytest.mark.parametrize(
+    (
+        "min_opening_degrees",
+        "max_opening_degrees",
+        "max_closing_degree",
+        "opening_threshold_degree",
+        "valve_max",
+        "expected_valve_opening",
+    ),
+    [
+        ("", "", 100, 0, 100, 100),
+        ("", "70", 100, 0, 100, 70),
+        ("15", "70", 100, 0, 100, 70),
+        ("10", "50", 100, 60, 100, 50),
+        ("", "", 100, 30, 100, 100),
+        ("", "", 100, 0, 90, 90),
+        ("15", "70", 90, 30, 100, 70),
+    ],
+)
 async def test_update_central_boiler_state_simple_valve(
     hass: HomeAssistant,
     # skip_hass_states_is_state,
     init_central_config_with_boiler_fixture,
+    min_opening_degrees: str,
+    max_opening_degrees: str,
+    max_closing_degree: int,
+    opening_threshold_degree: int,
+    valve_max: int,
+    expected_valve_opening: int,
 ):
     """Test that the central boiler state behavoir"""
 
     api = VersatileThermostatAPI.get_vtherm_api(hass)
 
-    valve1 = MockNumber(hass, "valve1", "theValve1")
+    valve1 = MockNumber(hass, "valve1", "theValve1", max=valve_max)
     await register_mock_entity(hass, valve1, NUMBER_DOMAIN)
 
     switch_pompe_chaudiere = MockSwitch(hass, "pompe_chaudiere", "SwitchPompeChaudiere")
@@ -763,6 +895,10 @@ async def test_update_central_boiler_state_simple_valve(
             CONF_USE_ADVANCED_CENTRAL_CONFIG: True,
             CONF_USED_BY_CENTRAL_BOILER: True,
             CONF_DEVICE_POWER: 1500,
+            CONF_MIN_OPENING_DEGREES: min_opening_degrees,
+            CONF_MAX_OPENING_DEGREES: max_opening_degrees,
+            CONF_MAX_CLOSING_DEGREE: max_closing_degree,
+            CONF_OPENING_THRESHOLD_DEGREE: opening_threshold_degree,
         },
     )
 
@@ -777,8 +913,8 @@ async def test_update_central_boiler_state_simple_valve(
     assert api.central_boiler_manager.nb_active_device_for_boiler_threshold == 0
     assert api.central_boiler_manager.total_power_active_for_boiler_threshold == 1000
 
-    assert (nb_device_active_sensor := search_entity(hass, "sensor.nb_device_active_for_boiler", "sensor")) is not None
-    assert (total_power_active_sensor := search_entity(hass, "sensor.total_power_active_for_boiler", "sensor")) is not None
+    assert (nb_device_active_sensor := search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")) is not None
+    assert (total_power_active_sensor := search_entity(hass, "sensor.central_configuration_total_active_power_for_boiler", "sensor")) is not None
 
     # Force the VTherm to heat
     await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
@@ -812,20 +948,115 @@ async def test_update_central_boiler_state_simple_valve(
     assert nb_device_active_sensor.active_device_ids == ["number.valve1"]
     assert total_power_active_sensor.active_device_ids == ["number.valve1"]
 
-    # 2. stop a heater
-    await send_temperature_change_event(entity, 25, now)
-    # Change the valve value to 0
-    valve1.set_native_value(0)
-    valve1.async_write_ha_state()
-    await wait_for_local_condition(lambda: entity.hvac_action == HVACAction.IDLE, 10)
-    await wait_for_local_condition(lambda: entity.device_actives == [], 10)
-    await wait_for_local_condition(lambda: api.central_boiler_manager.nb_active_device_for_boiler == 0, 10)
+    # A sleeping valve remains physically open but must never request the boiler.
+    await entity.service_set_hvac_mode_sleep()
+    await wait_for_local_condition(
+        lambda: valve1.native_value == expected_valve_opening, 10
+    )
+    await wait_for_local_condition(
+        lambda: api.central_boiler_manager.nb_active_device_for_boiler == 0, 10
+    )
     await wait_for_local_condition(lambda: boiler_binary_sensor.state == STATE_OFF, 10)
     await wait_for_local_condition(lambda: nb_device_active_sensor.state == 0, 10)
     await wait_for_local_condition(lambda: total_power_active_sensor.state == 0, 10)
 
+    assert entity.vtherm_hvac_mode is VThermHvacMode_SLEEP
+    assert entity.device_actives == []
+    assert entity.nb_device_actives == 0
     assert nb_device_active_sensor.active_device_ids == []
     assert total_power_active_sensor.active_device_ids == []
+
+    entity.remove_thermostat()
+
+
+async def test_central_boiler_over_valve_floor_and_initial_state_catchup(
+    hass: HomeAssistant,
+    init_central_config_with_boiler_fixture,
+):
+    """A valve at its physical floor must not heat or request the boiler."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+
+    valve = MockNumber(hass, "floor_valve", "FloorValve")
+    await register_mock_entity(hass, valve, NUMBER_DOMAIN)
+    boiler = MockSwitch(hass, "pompe_chaudiere", "FloorBoiler")
+    await register_mock_entity(hass, boiler, SWITCH_DOMAIN)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="FloorValveThermostat",
+        unique_id="floorValveThermostat",
+        data={
+            CONF_NAME: "FloorValveThermostat",
+            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_VALVE,
+            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
+            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
+            CONF_CYCLE_MIN: 5,
+            CONF_TEMP_MIN: 8,
+            CONF_TEMP_MAX: 18,
+            CONF_USE_WINDOW_FEATURE: False,
+            CONF_USE_MOTION_FEATURE: False,
+            CONF_USE_POWER_FEATURE: False,
+            CONF_USE_PRESENCE_FEATURE: False,
+            CONF_UNDERLYING_LIST: [valve.entity_id],
+            CONF_PROP_FUNCTION: PROPORTIONAL_FUNCTION_TPI,
+            CONF_TPI_COEF_INT: 0.3,
+            CONF_TPI_COEF_EXT: 0.01,
+            CONF_USE_MAIN_CENTRAL_CONFIG: True,
+            CONF_USE_TPI_CENTRAL_CONFIG: True,
+            CONF_USE_PRESETS_CENTRAL_CONFIG: False,
+            CONF_USE_ADVANCED_CENTRAL_CONFIG: True,
+            CONF_USED_BY_CENTRAL_BOILER: True,
+            CONF_DEVICE_POWER: 1500,
+            CONF_MIN_OPENING_DEGREES: "10",
+            CONF_MAX_OPENING_DEGREES: "100",
+            CONF_MAX_CLOSING_DEGREE: 60,
+            CONF_OPENING_THRESHOLD_DEGREE: 30,
+        },
+    )
+
+    entity: ThermostatOverValve = await create_thermostat(hass, entry, "climate.floorvalvethermostat", temps=default_temperatures)
+    api.central_boiler_manager._set_nb_active_device_threshold(0)
+    api.central_boiler_manager._set_total_power_active_threshold(1000)
+
+    boiler_sensor: CentralBoilerBinarySensor = search_entity(hass, "binary_sensor.central_configuration_central_boiler", "binary_sensor")
+    nb_device_sensor: NbActiveDeviceForBoilerSensor = search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")
+    assert boiler_sensor is not None
+    assert nb_device_sensor is not None
+
+    await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
+    await entity.async_set_preset_mode(VThermPreset.BOOST)
+    now = datetime.now(tz=get_tz(hass))
+
+    await send_temperature_change_event(entity, 10, now)
+    await wait_for_local_condition(lambda: valve.native_value == 100, 10)
+    await wait_for_local_condition(lambda: boiler.is_on, 10)
+
+    # CA-F1: a zero TPI demand leaves the valve at the 40% physical floor.
+    await send_temperature_change_event(entity, 30, now + timedelta(minutes=1))
+    await wait_for_local_condition(lambda: valve.native_value == 40, 10)
+    await wait_for_local_condition(lambda: not boiler.is_on, 10)
+    await wait_for_local_condition(lambda: nb_device_sensor.state == 0, 10)
+
+    assert entity.hvac_action is HVACAction.IDLE
+    assert entity.device_actives == []
+    assert nb_device_sensor.active_device_ids == []
+
+    # CA-F3: simulate the first observed valve state after a restart. The
+    # thermostat still has a real TPI demand, while the valve is at its floor.
+    await send_temperature_change_event(entity, 10, now + timedelta(minutes=2))
+    await wait_for_local_condition(lambda: valve.native_value == 100, 10)
+    valve.set_native_value(40)
+    await hass.async_block_till_done()
+    await wait_for_local_condition(lambda: entity.device_actives == [], 10)
+
+    await entity.underlying_entity(0).check_initial_state()
+    await wait_for_local_condition(lambda: valve.native_value == 100, 10)
+    await wait_for_local_condition(lambda: boiler.is_on, 10)
+    await wait_for_local_condition(lambda: nb_device_sensor.state == 1, 10)
+
+    assert entity.hvac_action is HVACAction.HEATING
+    assert entity.device_actives == [valve.entity_id]
+    assert nb_device_sensor.active_device_ids == [valve.entity_id]
 
     entity.remove_thermostat()
 
@@ -886,8 +1117,8 @@ async def test_update_central_boiler_state_simple_climate(
     assert api.central_boiler_manager.nb_active_device_for_boiler_threshold == 1
     assert api.central_boiler_manager.nb_active_device_for_boiler == 0
 
-    assert (nb_device_active_sensor := search_entity(hass, "sensor.nb_device_active_for_boiler", "sensor")) is not None
-    assert (total_power_active_sensor := search_entity(hass, "sensor.total_power_active_for_boiler", "sensor")) is not None
+    assert (nb_device_active_sensor := search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")) is not None
+    assert (total_power_active_sensor := search_entity(hass, "sensor.central_configuration_total_active_power_for_boiler", "sensor")) is not None
 
     assert nb_device_active_sensor.state == 0
     assert nb_device_active_sensor.active_device_ids == []
@@ -902,6 +1133,9 @@ async def test_update_central_boiler_state_simple_climate(
     await send_temperature_change_event(entity, 25, now)
     await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
     await entity.async_set_preset_mode(VThermPreset.FROST)
+    await wait_for_local_condition(
+        lambda: entity.device_actives == [], hass=hass
+    )
 
     assert entity.hvac_mode == VThermHvacMode_HEAT
     assert entity.device_actives == []
@@ -1021,8 +1255,8 @@ async def test_update_central_boiler_state_simple_climate_power(
     assert api.central_boiler_manager.total_power_active_for_boiler_threshold == 1000
     assert api.central_boiler_manager.total_power_active_for_boiler == 0
 
-    assert (nb_device_active_sensor := search_entity(hass, "sensor.nb_device_active_for_boiler", "sensor")) is not None
-    assert (total_power_active_sensor := search_entity(hass, "sensor.total_power_active_for_boiler", "sensor")) is not None
+    assert (nb_device_active_sensor := search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")) is not None
+    assert (total_power_active_sensor := search_entity(hass, "sensor.central_configuration_total_active_power_for_boiler", "sensor")) is not None
 
     assert nb_device_active_sensor.state == 0
     assert nb_device_active_sensor.active_device_ids == []
@@ -1037,6 +1271,9 @@ async def test_update_central_boiler_state_simple_climate_power(
     await send_temperature_change_event(entity, 25, now)
     await entity.async_set_hvac_mode(VThermHvacMode_HEAT)
     await entity.async_set_preset_mode(VThermPreset.FROST)
+    await wait_for_local_condition(
+        lambda: entity.device_actives == [], hass=hass
+    )
 
     assert entity.hvac_mode == VThermHvacMode_HEAT
     assert entity.device_actives == []
@@ -1165,8 +1402,8 @@ async def test_update_central_boiler_state_simple_climate_valve_regulation(
     assert api.central_boiler_manager.nb_active_device_for_boiler_threshold == 2
     assert api.central_boiler_manager.total_power_active_for_boiler_threshold == 1000
 
-    assert (nb_device_active_sensor := search_entity(hass, "sensor.nb_device_active_for_boiler", "sensor")) is not None
-    assert (total_power_active_sensor := search_entity(hass, "sensor.total_power_active_for_boiler", "sensor")) is not None
+    assert (nb_device_active_sensor := search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")) is not None
+    assert (total_power_active_sensor := search_entity(hass, "sensor.central_configuration_total_active_power_for_boiler", "sensor")) is not None
 
     assert nb_device_active_sensor.state == 0
     assert nb_device_active_sensor.active_device_ids == []
@@ -1317,7 +1554,7 @@ async def test_bug_339(
     api.central_boiler_manager._set_nb_active_device_threshold(1)
     assert api.central_boiler_manager.nb_active_device_for_boiler_threshold == 1
 
-    assert (nb_device_active_sensor := search_entity(hass, "sensor.nb_device_active_for_boiler", "sensor")) is not None
+    assert (nb_device_active_sensor := search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")) is not None
 
     await entity.async_set_hvac_mode(VThermHvacMode_AUTO)
     # Simulate a state change in underlying
@@ -1362,6 +1599,7 @@ async def test_central_boiler_cancel_delayed_activation(hass: HomeAssistant):
     manager.call_service = MagicMock(return_value=None)
     manager._is_ready = True
     manager._is_on = False
+    _set_demand_sensors(manager)
 
     # Capture the _activate_later callback from async_call_later
     captured_callback: Callable = None
@@ -1459,7 +1697,7 @@ async def test_central_boiler_excludes_offline_climate(
 
     api.central_boiler_manager._set_nb_active_device_threshold(1)
 
-    nb_device_active_sensor = search_entity(hass, "sensor.nb_device_active_for_boiler", "sensor")
+    nb_device_active_sensor = search_entity(hass, "sensor.central_configuration_number_of_active_devices_for_boiler", "sensor")
     assert nb_device_active_sensor is not None
 
     boiler_binary_sensor: CentralBoilerBinarySensor = search_entity(
@@ -1661,3 +1899,183 @@ async def test_central_boiler_keep_alive_respects_delayed_activation(hass: HomeA
 
     # Verify that call_service was NOT called (due to pending delayed activation)
     manager.call_service.assert_not_called()
+
+
+def _set_demand_sensors(manager: FeatureCentralBoilerManager) -> None:
+    """Give the manager demand sensors which have been calculated"""
+    manager._nb_active_device_number_entity = MagicMock(native_value=0)
+    manager._total_power_active_entity = MagicMock(native_value=0)
+
+
+def _build_template_boiler_manager(hass: HomeAssistant, activation: str, deactivation: str):
+    """Build a central boiler manager configured with the given services, with their targets available"""
+    hass.states.async_set("climate.hc1", "heat")
+    hass.states.async_set("switch.boiler", "off")
+    manager = FeatureCentralBoilerManager(hass, MagicMock())
+    _set_demand_sensors(manager)
+    manager._name = "TestCentralBoilerManager"
+    boiler_entity_mock = MagicMock()
+    boiler_entity_mock.entity_id = "binary_sensor.central_boiler"
+    manager._central_boiler_entity = boiler_entity_mock
+    manager.post_init(
+        {
+            CONF_CENTRAL_BOILER_ACTIVATION_SRV: activation,
+            CONF_CENTRAL_BOILER_DEACTIVATION_SRV: deactivation,
+            CONF_CENTRAL_BOILER_ACTIVATION_DELAY_SEC: 0,
+            CONF_KEEP_ALIVE_BOILER_DELAY_SEC: 60,
+        }
+    )
+    manager._is_ready = True
+    return manager
+
+
+async def test_central_boiler_template_value_rendered_on_activation(hass: HomeAssistant):
+    """The template of the activation command is rendered with its numeric result"""
+    hass.states.async_set("sensor.test_boiler_temp", "20.5")
+    manager = _build_template_boiler_manager(
+        hass,
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.test_boiler_temp') | float + 1 }}",
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.test_boiler_temp') | float - 2 }}",
+    )
+    manager._is_on = False
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as mock_call:
+        with patch.object(type(manager), "is_nb_active_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=True):
+            with patch.object(type(manager), "is_total_power_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+                await manager.calculate_central_boiler_state(None)
+
+    mock_call.assert_called_once_with("climate", "set_temperature", service_data={"temperature": 21.5}, target={"entity_id": "climate.hc1"})
+    assert manager._is_on is True
+
+
+async def test_central_boiler_template_value_rendered_on_deactivation(hass: HomeAssistant):
+    """The template of the deactivation command is rendered with its numeric result"""
+    hass.states.async_set("sensor.test_boiler_temp", "20.5")
+    manager = _build_template_boiler_manager(
+        hass,
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.test_boiler_temp') | float + 1 }}",
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.test_boiler_temp') | float - 2 }}",
+    )
+    manager._is_on = True
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as mock_call:
+        with patch.object(type(manager), "is_nb_active_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+            with patch.object(type(manager), "is_total_power_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+                await manager.calculate_central_boiler_state(None)
+
+    mock_call.assert_called_once_with("climate", "set_temperature", service_data={"temperature": 18.5}, target={"entity_id": "climate.hc1"})
+    assert manager._is_on is False
+
+
+async def test_central_boiler_template_rerendered_on_keep_alive(hass: HomeAssistant):
+    """The keep-alive re-sends the re-rendered value, not the one of the first render"""
+    hass.states.async_set("sensor.test_boiler_temp", "20")
+    manager = _build_template_boiler_manager(
+        hass,
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.test_boiler_temp') | float + 1 }}",
+        "switch.boiler/switch.turn_off",
+    )
+    manager._is_on = False
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as mock_call:
+        with patch.object(type(manager), "is_nb_active_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=True):
+            with patch.object(type(manager), "is_total_power_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+                await manager.calculate_central_boiler_state(None)
+
+        assert mock_call.call_args.kwargs["service_data"] == {"temperature": 21}
+
+        hass.states.async_set("sensor.test_boiler_temp", "22.5")
+        await manager._keep_alive_boiler(None)
+
+        assert mock_call.call_count == 2
+        assert mock_call.call_args.kwargs["service_data"] == {"temperature": 23.5}
+
+
+async def test_central_boiler_template_render_error_raises(hass: HomeAssistant):
+    """A template which cannot be rendered raises and does not call the service"""
+    manager = _build_template_boiler_manager(
+        hass,
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.missing') | float }}",
+        "switch.boiler/switch.turn_off",
+    )
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as mock_call:
+        with pytest.raises(HomeAssistantError, match="cannot render central boiler template"):
+            await manager.call_service(manager._service_activate)
+
+    mock_call.assert_not_called()
+
+
+async def test_central_boiler_template_render_error_on_activation_keeps_state(hass: HomeAssistant):
+    """A rendering failure on activation does not turn the boiler on, and the activation is retried on the next calculation"""
+    manager = _build_template_boiler_manager(
+        hass,
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.test_boiler_temp') | float + 1 }}",
+        "switch.boiler/switch.turn_off",
+    )
+    manager._is_on = False
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as mock_call, patch(
+        "custom_components.versatile_thermostat.feature_central_boiler_manager.send_vtherm_event"
+    ) as mock_event:
+        with patch.object(type(manager), "is_nb_active_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=True):
+            with patch.object(type(manager), "is_total_power_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+                # sensor.test_boiler_temp does not exist: the template cannot be rendered
+                await manager.calculate_central_boiler_state(None)
+
+                mock_call.assert_not_called()
+                mock_event.assert_not_called()
+                assert manager._is_on is False
+                assert manager._last_activated_service is None
+
+                # the sensor is now available: the activation is retried
+                hass.states.async_set("sensor.test_boiler_temp", "20")
+                await manager.calculate_central_boiler_state(None)
+
+    mock_call.assert_called_once_with("climate", "set_temperature", service_data={"temperature": 21}, target={"entity_id": "climate.hc1"})
+    assert manager._is_on is True
+    assert manager._last_activated_service == manager._service_activate
+    mock_event.assert_called_once()
+    assert mock_event.call_args.kwargs["data"] == {"central_boiler": True}
+
+
+async def test_central_boiler_template_render_error_on_deactivation_keeps_state(hass: HomeAssistant):
+    """A rendering failure on deactivation does not turn the boiler off"""
+    manager = _build_template_boiler_manager(
+        hass,
+        "switch.boiler/switch.turn_on",
+        "climate.hc1/climate.set_temperature/temperature:{{ states('sensor.test_boiler_temp') | float - 2 }}",
+    )
+    manager._is_on = True
+    manager._last_activated_service = manager._service_activate
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as mock_call, patch(
+        "custom_components.versatile_thermostat.feature_central_boiler_manager.send_vtherm_event"
+    ) as mock_event:
+        with patch.object(type(manager), "is_nb_active_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+            with patch.object(type(manager), "is_total_power_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+                await manager.calculate_central_boiler_state(None)
+
+    mock_call.assert_not_called()
+    mock_event.assert_not_called()
+    assert manager._is_on is True
+    assert manager._last_activated_service == manager._service_activate
+
+
+async def test_central_boiler_block_template_rendered(hass: HomeAssistant):
+    """A block-only template ({% ... %}) is rendered too"""
+    hass.states.async_set("input_boolean.test_boiler_eco", "on")
+    manager = _build_template_boiler_manager(
+        hass,
+        "climate.hc1/climate.set_temperature/temperature:{% if is_state('input_boolean.test_boiler_eco', 'on') %}18{% else %}21{% endif %}",
+        "switch.boiler/switch.turn_off",
+    )
+    manager._is_on = False
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as mock_call:
+        with patch.object(type(manager), "is_nb_active_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=True):
+            with patch.object(type(manager), "is_total_power_active_for_boiler_exceeded", new_callable=PropertyMock, return_value=False):
+                await manager.calculate_central_boiler_state(None)
+
+    mock_call.assert_called_once_with("climate", "set_temperature", service_data={"temperature": 18}, target={"entity_id": "climate.hc1"})
+    assert manager._is_on is True

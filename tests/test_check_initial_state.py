@@ -1,14 +1,184 @@
 # pylint: disable=missing-function-docstring, missing-module-docstring, protected-access
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from vtherm_api import ValveCommandCause
+
 from homeassistant.const import STATE_ON, STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import State
 
 from custom_components.versatile_thermostat.underlyings import UnderlyingSwitch, UnderlyingClimate, UnderlyingValve, UnderlyingValveRegulation
 from custom_components.versatile_thermostat.vtherm_hvac_mode import VThermHvacMode_OFF, VThermHvacMode_HEAT, VThermHvacMode_FAN_ONLY, VThermHvacMode_COOL, VThermHvacMode_AUTO
+
+
+def _make_valve_regulation_thermostat():
+    """Build the minimum thermostat contract used by bootstrap tests."""
+    thermostat = MagicMock()
+    thermostat.valve_open_percent = None
+    thermostat.now = None
+    thermostat.is_sleeping = False
+    thermostat.vtherm_hvac_mode = VThermHvacMode_OFF
+    thermostat.is_initialized = False
+    thermostat.init_underlyings_completed = AsyncMock()
+    return thermostat
+
+
+@pytest.mark.asyncio
+async def test_valve_regulation_bootstraps_unknown_degrees_without_feedback(hass):
+    """An unknown degree gets one d=0 seed but remains uninitialized."""
+    thermostat = _make_valve_regulation_thermostat()
+    climate = MagicMock()
+    hass.states.async_set("number.opening", STATE_UNKNOWN, {"min": 0, "max": 100})
+    hass.states.async_set("number.closing", "80", {"min": 0, "max": 100})
+
+    valve = UnderlyingValveRegulation(
+        hass,
+        thermostat,
+        "number.opening",
+        "number.closing",
+        climate,
+        min_opening_degree=0,
+        max_opening_degree=100,
+        max_closing_degree=100,
+    )
+    valve.check_initial_state = AsyncMock()
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as async_call:
+        await valve.async_startup()
+        await hass.async_block_till_done()
+
+        assert valve.is_initialized is False
+        assert valve.state_manager.is_all_states_initialized is False
+        assert valve.bootstrap_diagnostics["seed_targets"] == {"number.opening": "seed_attempted"}
+        assert valve.bootstrap_diagnostics["seed_attempted_targets"] == ["number.opening"]
+        assert async_call.await_count == 1
+        assert async_call.await_args.args[5]["entity_id"] == "number.opening"
+        assert async_call.await_args.args[2]["value"] == 0
+        await valve._seed_unknown_degrees_once()
+        assert async_call.await_count == 1
+
+        hass.states.async_set("number.opening", "0", {"min": 0, "max": 100})
+        await hass.async_block_till_done()
+        assert valve.is_initialized is True
+        valve.check_initial_state.assert_awaited_once()
+    valve.remove_entity()
+
+
+@pytest.mark.asyncio
+async def test_valve_regulation_bootstrap_rejection_remains_uninitialized(hass):
+    """A helper error consumes the one-shot attempt without false readiness."""
+    thermostat = _make_valve_regulation_thermostat()
+    hass.states.async_set("number.opening", STATE_UNKNOWN, {"min": 0, "max": 100})
+
+    valve = UnderlyingValveRegulation(
+        hass,
+        thermostat,
+        "number.opening",
+        None,
+        MagicMock(),
+        min_opening_degree=0,
+        max_opening_degree=100,
+        max_closing_degree=100,
+    )
+    valve.send_value_to_number = AsyncMock(side_effect=RuntimeError("rejected"))
+    await valve.async_startup()
+    await hass.async_block_till_done()
+
+    assert valve.is_initialized is False
+    assert valve.bootstrap_diagnostics["seed_targets"] == {"number.opening": "service_error"}
+    valve.send_value_to_number.assert_awaited_once_with("number.opening", 0)
+    await valve._seed_unknown_degrees_once()
+    valve.send_value_to_number.assert_awaited_once()
+    valve.remove_entity()
+
+
+@pytest.mark.asyncio
+async def test_valve_regulation_bootstrap_invalid_bounds_do_not_write(hass):
+    """Missing or inconsistent bounds are diagnosed before any service call."""
+    thermostat = _make_valve_regulation_thermostat()
+    hass.states.async_set("number.opening", STATE_UNKNOWN, {"min": 100, "max": 0})
+
+    valve = UnderlyingValveRegulation(
+        hass,
+        thermostat,
+        "number.opening",
+        None,
+        MagicMock(),
+        min_opening_degree=0,
+        max_opening_degree=100,
+        max_closing_degree=100,
+    )
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as async_call:
+        await valve.async_startup()
+        await hass.async_block_till_done()
+
+        assert valve.is_initialized is False
+        assert valve.bootstrap_diagnostics["seed_targets"] == {"number.opening": "invalid_bounds"}
+        async_call.assert_not_awaited()
+    valve.remove_entity()
+
+
+@pytest.mark.asyncio
+async def test_valve_regulation_unavailable_target_blocks_the_entire_pair(hass):
+    """An unavailable target forbids writing even the other unknown target."""
+    thermostat = _make_valve_regulation_thermostat()
+    hass.states.async_set("number.opening", STATE_UNKNOWN, {"min": 0, "max": 100})
+    hass.states.async_set("number.closing", STATE_UNAVAILABLE, {"min": 0, "max": 100})
+    valve = UnderlyingValveRegulation(
+        hass,
+        thermostat,
+        "number.opening",
+        "number.closing",
+        MagicMock(),
+        min_opening_degree=0,
+        max_opening_degree=100,
+        max_closing_degree=100,
+    )
+
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as async_call:
+        await valve.async_startup()
+        await hass.async_block_till_done()
+
+        assert valve.is_initialized is False
+        assert valve.bootstrap_diagnostics["seed_targets"] == {"number.closing": "state_unavailable"}
+        async_call.assert_not_awaited()
+    valve.remove_entity()
+
+
+@pytest.mark.asyncio
+async def test_valve_regulation_numeric_degrees_keep_normal_initialization_flow(hass):
+    """Numeric degrees preserve the existing initialization and parent notification flow."""
+    thermostat = _make_valve_regulation_thermostat()
+    thermostat.is_initialized = True
+    hass.states.async_set("number.opening", "20", {"min": 0, "max": 100})
+    hass.states.async_set("number.closing", "80", {"min": 0, "max": 100})
+
+    valve = UnderlyingValveRegulation(
+        hass,
+        thermostat,
+        "number.opening",
+        "number.closing",
+        MagicMock(),
+        min_opening_degree=0,
+        max_opening_degree=100,
+        max_closing_degree=100,
+    )
+    valve.check_initial_state = AsyncMock()
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as async_call:
+        await valve.async_startup()
+        await hass.async_block_till_done()
+
+        assert valve.is_initialized is True
+        assert valve.state_manager.is_all_states_initialized is True
+        assert valve.bootstrap_diagnostics["seed_targets"] == {
+            "number.opening": "already_numeric",
+            "number.closing": "already_numeric",
+        }
+        async_call.assert_not_awaited()
+        valve.check_initial_state.assert_awaited_once()
+        thermostat.init_underlyings_completed.assert_awaited_once_with("number.opening")
+    valve.remove_entity()
 
 
 @pytest.mark.asyncio
@@ -24,7 +194,7 @@ from custom_components.versatile_thermostat.vtherm_hvac_mode import VThermHvacMo
         (VThermHvacMode_OFF, STATE_UNKNOWN, False),
     ],
 )
-async def test_check_initial_state_underlying_switch(hass, hvac_mode, last_state, expect_off_call):
+async def test_check_initial_state_underlying_switch(hass, request, hvac_mode, last_state, expect_off_call):
     """Test check_initial_state behavior for UnderlyingSwitch.
 
     - when thermostat HVAC mode is OFF and underlying is ON, the switch should be turned off
@@ -51,6 +221,8 @@ async def test_check_initial_state_underlying_switch(hass, hvac_mode, last_state
 
     # Instantiate the UnderlyingSwitch
     u = UnderlyingSwitch(hass=hass, thermostat=thermostat, switch_entity_id="switch.test", keep_alive_sec=0.1)
+    request.addfinalizer(u.remove_entity)
+    assert u._is_on_part_running is None
 
     # Replace set_hvac_mode with a mock to assert it is invoked by check_initial_state
     u.turn_off = AsyncMock()
@@ -80,6 +252,7 @@ async def test_check_initial_state_underlying_switch(hass, hvac_mode, last_state
         # no state provided -> no initial check should be done
         assert u._last_known_underlying_state is None
         assert u.turn_off.await_count == 0
+        assert u._is_on_part_running is None
     else:
         # state provided -> check_initial_state should try to set HVAC mode
         assert u._last_known_underlying_state is not None
@@ -87,6 +260,45 @@ async def test_check_initial_state_underlying_switch(hass, hvac_mode, last_state
         assert u._last_known_underlying_state.state == last_state
         if expect_off_call:
             assert u.turn_off.await_count == 1
+        expected_logical_state = True if last_state == STATE_ON else False if last_state == STATE_OFF else None
+        assert u._is_on_part_running is expected_logical_state
+
+
+@pytest.mark.asyncio
+async def test_switch_check_and_repair_waits_for_first_observation(hass):
+    """Repair must not infer OFF from an unset expectation."""
+    thermostat = MagicMock()
+    thermostat.is_inversed = False
+    underlying = UnderlyingSwitch(hass, thermostat, "switch.unknown", 0)
+    underlying._is_initialized = True
+    underlying._state_manager.get_state = MagicMock(return_value=State("switch.unknown", STATE_ON))
+    underlying.turn_on = AsyncMock()
+    underlying.turn_off = AsyncMock()
+
+    assert underlying._is_on_part_running is None
+    assert await underlying.check_and_repair() is False
+    underlying.turn_on.assert_not_awaited()
+    underlying.turn_off.assert_not_awaited()
+    underlying.remove_entity()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expected_state", [None, True, False])
+async def test_switch_inhibition_resync_preserves_unknown_state(hass, expected_state):
+    """An unknown observation must not change the cached expected switch state."""
+    thermostat = MagicMock()
+    thermostat.is_inversed = False
+    underlying = UnderlyingSwitch(hass, thermostat, "switch.unknown", 0)
+    underlying._is_initialized = True
+    underlying._is_on_part_running = expected_state
+    underlying._state_manager.get_state = MagicMock(return_value=None)
+    underlying.on_inhibition_gate_opened = MagicMock()
+
+    await underlying.async_inhibition_resync()
+
+    assert underlying._is_on_part_running is expected_state
+    underlying.on_inhibition_gate_opened.assert_called_once()
+    underlying.remove_entity()
 
 
 @pytest.mark.asyncio
@@ -149,7 +361,209 @@ async def test_check_initial_state_underlying_valve(hass, hvac_mode, percent_ope
         assert u._last_known_underlying_state.state == last_state
         if expect_percent_open_call:
             assert u.send_percent_open.await_count == 1
-            assert u.send_percent_open.await_args.kwargs.get("fixed_value") == min_open
+            assert u.send_percent_open.await_args.kwargs == {"cause": ValveCommandCause.STARTUP}
+            assert u.percent_open == min_open
+
+
+@pytest.mark.asyncio
+async def test_underlying_valve_activity_uses_raw_demand_and_physical_floor(hass):
+    """Keep raw TPI activity separate from the physical valve floor."""
+    thermostat = MagicMock()
+    thermostat.valve_open_percent = 100
+    thermostat.now = None
+    thermostat.init_underlyings_completed = AsyncMock()
+    thermostat.underlying_changed = AsyncMock()
+
+    valve = UnderlyingValve(
+        hass=hass,
+        thermostat=thermostat,
+        valve_entity_id="number.valve",
+        min_opening_degree=10,
+        max_opening_degree=50,
+        max_closing_degree=60,
+        opening_threshold=60,
+        has_valve_control=True,
+    )
+    valve.send_percent_open = AsyncMock()
+    hass.states.async_set("number.valve", "50", attributes={"min": 0, "max": 100})
+    await hass.async_block_till_done()
+    valve.startup()
+    await hass.async_block_till_done()
+
+    await valve.set_valve_open_percent()
+    assert valve.should_device_be_active is True
+    assert valve.is_device_active is True
+
+    thermostat.valve_open_percent = 0
+    hass.states.async_set("number.valve", "40", attributes={"min": 0, "max": 100})
+    await hass.async_block_till_done()
+    await valve.set_valve_open_percent()
+    assert valve.should_device_be_active is False
+    assert valve.is_device_active is False
+
+
+@pytest.mark.asyncio
+async def test_underlying_valve_is_active_at_opening_threshold(hass):
+    """Treat a raw demand equal to the opening threshold as active."""
+    thermostat = MagicMock()
+    thermostat.valve_open_percent = 30
+    thermostat.now = None
+    thermostat.init_underlyings_completed = AsyncMock()
+    thermostat.underlying_changed = AsyncMock()
+
+    valve = UnderlyingValve(
+        hass=hass,
+        thermostat=thermostat,
+        valve_entity_id="number.valve",
+        min_opening_degree=10,
+        max_opening_degree=100,
+        max_closing_degree=60,
+        opening_threshold=30,
+        has_valve_control=True,
+    )
+    valve.send_percent_open = AsyncMock()
+    hass.states.async_set("number.valve", "40", attributes={"min": 0, "max": 100})
+    await hass.async_block_till_done()
+    valve.startup()
+    await hass.async_block_till_done()
+
+    await valve.set_valve_open_percent()
+
+    assert valve._raw_percent_open == 30
+    assert valve.should_device_be_active is True
+
+
+@pytest.mark.asyncio
+async def test_underlying_valve_turn_off_resets_raw_demand(hass):
+    """Reset both cached demands when turning a controlled valve off."""
+    thermostat = MagicMock()
+    thermostat.valve_open_percent = 100
+    thermostat.now = None
+    thermostat.init_underlyings_completed = AsyncMock()
+    thermostat.underlying_changed = AsyncMock()
+
+    valve = UnderlyingValve(
+        hass=hass,
+        thermostat=thermostat,
+        valve_entity_id="number.valve",
+        min_opening_degree=10,
+        max_opening_degree=100,
+        max_closing_degree=60,
+        opening_threshold=30,
+        has_valve_control=True,
+    )
+    valve.send_percent_open = AsyncMock()
+    hass.states.async_set("number.valve", "50", attributes={"min": 0, "max": 100})
+    await hass.async_block_till_done()
+    valve.startup()
+    await hass.async_block_till_done()
+
+    await valve.set_valve_open_percent()
+    await valve.turn_off()
+
+    assert valve._raw_percent_open == 0
+    assert valve.percent_open == 40
+    assert valve.should_device_be_active is False
+    assert valve.send_percent_open.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_underlying_valve_activity_falls_back_to_entity_minimum(hass):
+    """Preserve activity detection for valves without valve control settings."""
+    thermostat = MagicMock()
+    thermostat.valve_open_percent = 30
+    thermostat.now = None
+    thermostat.init_underlyings_completed = AsyncMock()
+    thermostat.underlying_changed = AsyncMock()
+
+    valve = UnderlyingValve(
+        hass=hass,
+        thermostat=thermostat,
+        valve_entity_id="number.valve",
+    )
+    hass.states.async_set("number.valve", "30", attributes={"min": 0, "max": 100})
+    await hass.async_block_till_done()
+    valve.startup()
+    await hass.async_block_till_done()
+
+    valve._percent_open = 30
+
+    assert valve.should_device_be_active is True
+    assert valve.is_device_active is True
+
+
+@pytest.mark.asyncio
+async def test_check_initial_state_underlying_valve_closes_to_effective_floor(hass):
+    """Close an inactive valve to the command produced for a zero demand."""
+    thermostat = MagicMock()
+    thermostat.valve_open_percent = 0
+    thermostat.now = None
+    thermostat.init_underlyings_completed = AsyncMock()
+    thermostat.underlying_changed = AsyncMock()
+
+    valve = UnderlyingValve(
+        hass=hass,
+        thermostat=thermostat,
+        valve_entity_id="number.valve",
+        min_opening_degree=10,
+        max_opening_degree=100,
+        max_closing_degree=60,
+        opening_threshold=30,
+        has_valve_control=True,
+    )
+    valve.send_percent_open = AsyncMock()
+    hass.states.async_set("number.valve", "60", attributes={"min": 0, "max": 100})
+    await hass.async_block_till_done()
+    valve.startup()
+    await hass.async_block_till_done()
+
+    await valve.check_initial_state()
+    assert valve.percent_open == 40
+    assert valve._raw_percent_open == 0
+    assert valve.send_percent_open.await_args.kwargs == {"cause": ValveCommandCause.STARTUP}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("demand", "current_opening"),
+    [
+        (100, "40"),
+        (70, "0"),
+    ],
+    ids=["catchup-with-demand", "incoherent-state"],
+)
+async def test_check_initial_state_underlying_valve_catches_up_with_restored_demand(hass, demand, current_opening):
+    """Synchronize restored TPI demand before deciding whether to catch up."""
+    thermostat = MagicMock()
+    thermostat.valve_open_percent = demand
+    thermostat.now = None
+    thermostat.init_underlyings_completed = AsyncMock()
+    thermostat.underlying_changed = AsyncMock()
+
+    valve = UnderlyingValve(
+        hass=hass,
+        thermostat=thermostat,
+        valve_entity_id="number.valve",
+        min_opening_degree=10,
+        max_opening_degree=100,
+        max_closing_degree=60,
+        opening_threshold=30,
+        has_valve_control=True,
+    )
+    valve.send_percent_open = AsyncMock()
+    hass.states.async_set("number.valve", current_opening, attributes={"min": 0, "max": 100})
+    await hass.async_block_till_done()
+    valve.startup()
+    await hass.async_block_till_done()
+    valve.send_percent_open.reset_mock()
+
+    await valve.check_initial_state()
+
+    assert valve._raw_percent_open == demand
+    assert valve.percent_open == valve._get_controlled_percent(demand)
+    assert valve.should_device_be_active is True
+    valve.send_percent_open.assert_awaited_once_with(cause=ValveCommandCause.STARTUP)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -298,7 +712,7 @@ async def test_check_initial_state_underlying_climate_valve(hass, hvac_mode, is_
         await hass.async_block_till_done()
 
     # startup after init this time
-    u.startup()
+    await u.async_startup()
     assert u.state_manager.is_all_states_initialized is False  # closing degree is missing
 
     # Init closing state

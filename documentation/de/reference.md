@@ -2,25 +2,26 @@
 
 - [Referenzdokumentation](#referenzdokumentation)
   - [Parameterübersicht](#parameterübersicht)
-- [Expertenmodus-Konfiguration](#expertenmodus-konfiguration)
-  - [Expertenmodus-Selbstregulierungsparameter](#expertenmodus-selbstregulierungsparameter)
-  - [Außensensorprüfung im Sicherheitsmodus deaktivieren](#außensensorprüfung-im-sicherheitsmodus-deaktivieren)
-  - [Maximale Heizleistungsgrenze](#maximale-heizleistungsgrenze)
-  - [Parameter zur automatischen Detektion von Fensteröffnungen](#parameter-zur-automatischen-detektion-von-fensteröffnungen)
-  - [Protokollspeicherung (Log Buffer)](#protokollspeicherung-log-buffer)
-- [Sensoren](#sensoren)
-- [Aktionen (Services)](#aktionen-services)
-  - [Präsenz/Belegung erzwingen](#präsenzbelegung-erzwingen)
-  - [Sicherheitseinstellungen ändern](#sicherheitseinstellungen-ändern)
-  - [ByPass Fensterprüfung](#bypass-fensterprüfung)
-  - [Sperr-/Entsperrdienste](#sperr-entsperrdienste)
-  - [TPI-Einstellungen ändern](#tpi-einstellungen-ändern)
-  - [Zeitgesteuertes Preset](#zeitgesteuertes-preset)
-- [Ereignisse](#ereignisse)
-- [Benutzerdefinierte Attribute](#benutzerdefinierte-attribute)
-  - [Für _VTherm_](#für-vtherm)
-  - [Für die zentrale Konfiguration](#für-die-zentrale-konfiguration)
-- [Statusmeldungen](#statusmeldungen)
+  - [Expertenmodus-Konfiguration](#expertenmodus-konfiguration)
+    - [Expertenmodus-Selbstregulierungsparameter](#expertenmodus-selbstregulierungsparameter)
+    - [Außensensorprüfung im Sicherheitsmodus deaktivieren](#außensensorprüfung-im-sicherheitsmodus-deaktivieren)
+    - [Maximale Heizleistungsgrenze](#maximale-heizleistungsgrenze)
+    - [Parameter zur automatischen Detektion von Fensteröffnungen](#parameter-zur-automatischen-detektion-von-fensteröffnungen)
+    - [Protokollspeicherung (Log Buffer)](#protokollspeicherung-log-buffer)
+  - [Sensoren](#sensoren)
+  - [Aktionen (Services)](#aktionen-services)
+    - [Präsenz/Belegung erzwingen](#präsenzbelegung-erzwingen)
+    - [Sicherheitseinstellungen ändern](#sicherheitseinstellungen-ändern)
+    - [ByPass Fensterprüfung](#bypass-fensterprüfung)
+    - [Sperr-/Entsperrdienste](#sperr-entsperrdienste)
+    - [TPI-Einstellungen ändern](#tpi-einstellungen-ändern)
+    - [Zeitgesteuertes Preset](#zeitgesteuertes-preset)
+  - [Ereignisse](#ereignisse)
+  - [Benutzerdefinierte Attribute](#benutzerdefinierte-attribute)
+    - [Für ein _VTherm_](#für-ein-vtherm)
+    - [Für die zentrale Konfiguration](#für-die-zentrale-konfiguration)
+  - [Statusmeldungen](#statusmeldungen)
+    - [`hvac_action` mit direkter Ventilsteuerung](#hvac_action-mit-direkter-ventilsteuerung)
 
 ## Parameterübersicht
 
@@ -71,9 +72,11 @@
 | ``max_power_sensor_entity_id``            | Leistungssensor Max (Entity-ID)                                                   | X             | X                  | X            | X                        |
 | ``power_temp``                            | Temperatur bei Lastabwurf                                                         | X             | X                  | X            | X                        |
 | ``presence_sensor_entity_id``             | Anwesenheitssensor Entity-ID (true, wenn jemand anwesend ist)                     | X             | X                  | X            | -                        |
-| ``minimal_activation_delay``              | Mindestverzögerung bei Aktivierung                                                | X             | -                  | -            | X                        |
+| ``minimal_activation_delay``              | Mindestverzögerung bei der Aktivierung                                            | X             | -                  | -            | X                        |
+| ``minimal_deactivation_delay``            | Mindestverzögerung bei der Deaktivierung                                          | X             | -                  | -            | X                        |
 | ``safety_delay_min``                      | Maximale Zeitspanne zwischen zwei Temperaturmessungen                             | X             | -                  | X            | X                        |
 | ``safety_min_on_percent``                 | Mindestprozentsatz der Leistung für den Übergang in den Sicherheitsmodus          | X             | -                  | X            | X                        |
+| ``manual_override_duration_min``          | Dauer der manuellen Übersteuerung vor der Rückkehr zur Voreinstellung (Minuten)   | X             | X                  | X            | X                        |
 | ``auto_regulation_mode``                  | Der Selbstregulierungsmodus                                                       | -             | X                  | -            | -                        |
 | ``auto_regulation_dtemp``                 | Die Schwelle der Selbstregulierung                                                | -             | X                  | -            | -                        |
 | ``auto_regulation_period_min``            | Die Mindestdauer der Selbstregulierung                                            | -             | X                  | -            | -                        |
@@ -87,11 +90,12 @@
 | ``used_by_controls_central_boiler``       | Zeigt an, ob VTherm den Zentralheizungskessel steuert                             | X             | X                  | X            | -                        |
 | ``use_auto_start_stop_feature``           | Zeigt an, ob die automatische Start-/Stopp-Funktion aktiviert ist.                | -             | X                  | -            | -                        |
 | ``auto_start_stop_level``                 | Die Erkennungsstufe der Start-Stopp-Automatik                                     | -             | X                  | -            | -                        |
-# Expertenmodus-Konfiguration
+
+## Expertenmodus-Konfiguration
 
 Versatile Thermostat ermöglicht die Konfiguration erweiterter Parameter direkt in der `configuration.yaml`-Datei. Diese Parameter sind für fortgeschrittene Benutzer reserviert und ermöglichen eine präzise Kontrolle über das Thermostverhalten.
 
-## Expertenmodus-Selbstregulierungsparameter
+### Expertenmodus-Selbstregulierungsparameter
 
 Wenn ein _VTherm_ vom Typ `over_climate` den **Expertenmodus** für die Selbstregulierung verwendet, können Sie die Regulierungsparameter direkt in Ihrer `configuration.yaml` deklarieren. Dies ermöglicht Ihnen, das Regulierungsverhalten präzise abzustimmen.
 
@@ -125,7 +129,7 @@ Die Parameter sind wie folgt:
 > - **Home Assistant muss neu gestartet werden**, damit die Änderungen wirksam werden (oder Sie können die Versatile Thermostat-Integration über Entwicklertools neu laden).
 > - Konsultieren Sie die [Selbstregulierungsdokumentation](self-regulation.md#selbstregulierung-im-expertenmodus) für Beispiele vordefinierter Konfigurationen.
 
-## Außensensorprüfung im Sicherheitsmodus deaktivieren
+### Außensensorprüfung im Sicherheitsmodus deaktivieren
 
 Standardmäßig prüft der Sicherheitsmodus, dass der **Außentemperatursensor** regelmäßig Daten sendet. Wenn Ihr Außensensor jedoch nicht vorhanden oder nicht kritisch für Ihre Installation ist, können Sie diese Prüfung deaktivieren.
 
@@ -147,7 +151,7 @@ versatile_thermostat:
 > - Sie betrifft die Erkennung für alle Thermostate gleichzeitig
 > - **Home Assistant muss neu gestartet werden**, damit die Änderungen wirksam werden
 
-## Maximale Heizleistungsgrenze
+### Maximale Heizleistungsgrenze
 
 Mit dem Parameter `max_on_percent` können Sie die maximale Heizleistung für Ihre gesamte Installation global begrenzen. Dies kann nützlich sein, um elektrische Einschränkungen zu beachten oder die Systemlast zu regulieren.
 
@@ -173,7 +177,7 @@ versatile_thermostat:
 > - Sie wird sofort ohne Neustart angewendet
 > - Sie beeinflusst die maximale in jedem Zyklus berechnete Leistung
 
-## Parameter zur automatischen Detektion von Fensteröffnungen
+### Parameter zur automatischen Detektion von Fensteröffnungen
 
 Bei Verwendung der automatischen Fensteröffnungserkennung (basierend auf Temperaturabfall) können Sie die Parameter der Temperaturglättung optimieren, um die Erkennung zu verbessern.
 
@@ -205,7 +209,7 @@ versatile_thermostat:
 > - Passen Sie sie nur an, wenn Sie Erkennungsprobleme haben (Fehlalarme oder Nicht-Erkennung)
 > - Konsultieren Sie den [Abschnitt Fehlerbehebung](troubleshooting.md#einstellen-der-parameter-für-die-fensteröffnungserkennung-im-automodus) für weitere Details
 
-## Protokollspeicherung (Log Buffer)
+### Protokollspeicherung (Log Buffer)
 
 Versatile Thermostat verwaltet interne Protokolle zur Fehlerbehebung. Sie können die Beibehaltungsdauer dieser Protokolle konfigurieren.
 
@@ -230,7 +234,8 @@ versatile_thermostat:
 > - Eine längere Dauer verbraucht mehr Speicher
 > - Diese Konfiguration betrifft **alle _VTherms_** auf dem System
 > - Protokolle sind nützlich zur Fehlerbehebung über den Endpunkt zum Herunterladen von Protokollen
-# Sensoren
+
+## Sensoren
 
 Mit dem Thermostat sind Sensoren verfügbar, die die Anzeige von Warnmeldungen und des internen Status des Thermostats ermöglichen. Sie sind in den Entitäten des mit dem Thermostat verbundenen Geräts verfügbar:
 
@@ -256,7 +261,7 @@ In der Reihenfolge sind dies:
 
 Die Verfügbarkeit dieser Entities hängt davon ab, ob die zugehörige Funktion vorhanden ist.
 
-Um die Sensoren einzufärben, fügen Sie diese Zeilen hinzu und passen Sie sie bei Bedarf in Ihrer configuration.yaml an:
+Um die Sensoren einzufärben, füge diese Zeilen hinzu und passe sie bei Bedarf in der configuration.yaml an:
 
 ```yaml
 frontend:
@@ -269,18 +274,20 @@ frontend:
       state-binary_sensor-presence-on-color: "lightgreen"
       state-binary_sensor-running-on-color: "orange"
 ```
+
 und wählen Sie das Thema ```versatile_thermostat_theme``` in den Einstellungen des Panels aus. Das Ergebnis sieht in etwa so aus:
 
 ![image](images/colored-thermostat-sensors.png)
 
-# Aktionen (Services)
+## Aktionen (Services)
 
 Diese benutzerdefinierte Implementierung bietet spezifische Aktionen (z. B. Dienste/Services), um die Integration mit anderen Home Assistant-Komponenten zu erleichtern.
 
-## Präsenz/Belegung erzwingen
+### Präsenz/Belegung erzwingen
 Dieser Service ermöglicht es Ihnen, den Anwesenheitsstatus unabhängig vom Anwesenheitssensor zu erzwingen. Dies kann nützlich sein, wenn Sie die Anwesenheit über einen Service und nicht über einen Sensor verwalten möchten. Sie können beispielsweise Ihren Wecker verwenden, um die Abwesenheit zu erzwingen, wenn er eingeschaltet ist.
 
 Der Code zum Aufrufen dieses Service lautet wie folgt:
+
 ```yaml
 service : versatile_thermostat.set_presence
 data:
@@ -289,7 +296,7 @@ target:
     entity_id : climate.my_thermostat
 ```
 
-## Sicherheitseinstellungen ändern
+### Sicherheitseinstellungen ändern
 Mit diesem Service können die hier beschriebenen Sicherheitseinstellungen dynamisch geändert werden [Erweiterte Konfiguration](#erweiterte-konfiguration).
 Befindet sich der Thermostat im Modus ``security``, werden die neuen Einstellungen sofort übernommen.
 
@@ -304,7 +311,7 @@ target:
     entity_id : climate.my_thermostat
 ```
 
-## ByPass Fensterprüfung
+### ByPass Fensterprüfung
 Mit diesem Service kann eine Umgehung der Fensterüberprüfung aktiviert oder deaktiviert werden.
 Es ermöglicht die Fortsetzung der Heizung, auch wenn das Fenster als geöffnet erkannt wird.
 Auf ``true`` gesetzt, haben Statusänderungen des Fensters keine Auswirkungen mehr auf den Thermostat. Auf ``false`` gesetzt, wird der Thermostat deaktiviert, wenn das Fenster noch geöffnet ist.
@@ -318,15 +325,15 @@ target:
     entity_id : climate.my_thermostat
 ```
 
-## Sperr-/Entsperrdienste
+### Sperr-/Entsperrdienste
 
 Mit diesen Diensten kann ein Thermostat gesperrt werden, um Änderungen an seiner Konfiguration zu verhindern, oder entsperrt werden, um die zulässigen Änderungen wiederherzustellen:
 
 - `versatile_thermostat.lock` - Sperrt einen Thermostat, um Änderungen an der Konfiguration zu verhindern.
 - `versatile_thermostat.unlock` - Entsperrt einen Thermostat, um Konfigurationsänderungen wieder zuzulassen.
 
-## TPI-Einstellungen ändern
-Alle konfigurierbaren TPI-Parameter [hier](images/config_tpi.png) können über einen Dienst geändert werden. Diese Änderungen sind dauerhaft und bleiben auch nach einem Neustart erhalten. Sie werden sofort angewendet und der Thermostat wird sofort aktualisiert, wenn die Parameter geändert werden.
+### TPI-Einstellungen ändern
+Alle konfigurierbaren TPI-Parameter [hier](images/config-tpi.png) können über einen Dienst geändert werden. Diese Änderungen sind dauerhaft und bleiben auch nach einem Neustart erhalten. Sie werden sofort angewendet und der Thermostat wird sofort aktualisiert, wenn die Parameter geändert werden.
 
 Jeder Parameter ist optional. Wenn er nicht angegeben wird, bleibt sein aktueller Wert erhalten.
 
@@ -344,7 +351,7 @@ target:
   entity_id: climate.sonoff_trvzb
 ```
 
-## Zeitgesteuertes Preset
+### Zeitgesteuertes Preset
 Mit diesen Diensten können Sie ein Preset auf einem Thermostat vorübergehend für eine bestimmte Dauer erzwingen. Siehe [Zeitgesteuertes Preset](feature-timed-preset.md) für Details.
 
 Um ein zeitgesteuertes Preset zu aktivieren:
@@ -364,7 +371,7 @@ target:
   entity_id: climate.mein_thermostat
 ```
 
-# Ereignisse
+## Ereignisse
 Wichtige Ereignisse des Thermostats werden über den Nachrichtenbus gemeldet.
 Es werden folgende Ereignisse gemeldet:
 
@@ -386,68 +393,193 @@ Jedes Ereignis enthält die Schlüsselwerte des Ereignisses (Temperaturen, aktue
 
 Diese Ereignisse kann man ganz einfach in einer Automatisierung erfassen, um beispielsweise die Benutzer zu benachrichtigen.
 
-# Benutzerdefinierte Attribute
+## Benutzerdefinierte Attribute
 
 Um den Algorithmus anzupassen, gibt es über spezielle Attribute Zugriff auf den gesamten vom Thermostat erfassten und berechneten Kontext. Man kann diese Attribute in der HA-Benutzeroberfläche "Entwicklungstools/Status" einsehen (und verwenden). Gib den Namen des Thermostat ein und es erscheint etwa Folgendes:
+
 ![image](images/dev-tools-climate.png)
 
+### Für ein _VTherm_
 Die benutzerdefinierten Attribute sind folgende:
 
-> see updated list on English version - please translate
+| Attribut                                        | Bedeutung                                                                                                                                                                                                                         |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ``hvac_modes``                                  | Liste der vom Thermostat unterstützten Modi. Kann `sleep` enthalten, das nur über eine VTherm-kompatible Karte (etwa die [Versatile Thermostat UI Card](additions.md#die-versatile-thermostat-ui-card)) oder die Aktion `versatile_thermostat.set_hvac_mode_sleep` ausgewählt werden kann; die Standard-Climate-Karte von HA wird für `sleep` nicht unterstützt |
+| ``temp_min``                                    | Die Mindesttemperatur                                                                                                                                                                                                             |
+| ``temp_max``                                    | Die Höchsttemperatur                                                                                                                                                                                                              |
+| ``target_temp_step``.                           | Der Schritt zur Zieltemperatur                                                                                                                                                                                                    |
+| ``preset_modes``                                | Die sichtbaren Voreinstellungen für diesen Thermostat. Die versteckten Voreinstellungen werden hier nicht angezeigt                                                                                                               |
+| ``current_temperature``                         | Die vom Sensor gemessene aktuelle Temperatur                                                                                                                                                                                      |
+| ``temperature``                                 | Die Zieltemperatur                                                                                                                                                                                                                |
+| ``hvac_action``                                 | Die vom Heizgerät gerade ausgeführte Aktion. Kann Leerlauf oder Heizen sein                                                                                                                                                       |
+| ``preset_mode``                                 | Die aktuell ausgewählte Voreinstellung. Kann einer der 'preset_modes' oder eine versteckte Voreinstellung wie zB. `power` sein                                                                                                    |
+| ``hvac_mode``                                   | Der aktuell ausgewählte Modus. Mögliche Optionen: Heizen, Kühlen, Nur-Lüfter, Aus                                                                                                                                                 |
+| ``friendly_name``                               | Der Name des Thermostats                                                                                                                                                                                                          |
+| ``supported_features``                          | Eine Kombination aller von diesem Thermostat unterstützten Funktionen. Weitere Informationen befinden sich in der offiziellen Dokumentation zur Klimaintegration.                                                                 |
+| ``is_presence_configured``                      | Zeigt an, ob die Anwesenheitserkennung konfiguriert ist                                                                                                                                                                           |
+| ``is_power_configured``                         | Zeigt an, ob die Lastabwurf-Funktion konfiguriert ist                                                                                                                                                                             |
+| ``is_motion_configured``                        | Zeigt an, ob die Bewegungserkennungsfunktion konfiguriert ist                                                                                                                                                                     |
+| ``is_window_configured``                        | Zeigt an, ob die Funktion zur Fensteröffnungserkennung mittels Sensor konfiguriert ist                                                                                                                                            |
+| ``is_window_auto_configured``                   | Zeigt an, ob die Funktion zur Fensteröffnungserkennung anhand des Temperaturabfalls konfiguriert ist                                                                                                                              |
+| ``is_safety_configured``                        | Zeigt an, ob die Funktion zur Ausfallerkennung des Temperatursensors konfiguriert ist                                                                                                                                             |
+| ``is_auto_start_stop_configured``               | Zeigt an, ob die Auto-Start-/Stopp-Funktion konfiguriert ist (nur `over_climate`)                                                                                                                                                 |
+| ``is_over_switch``                              | Zeigt an, ob es sich bei dem VTherm um den Typ `over_switch` handelt                                                                                                                                                              |
+| ``is_over_valve``                               | Zeigt an, ob es sich bei dem VTherm um den Typ `over_valve` handelt                                                                                                                                                               |
+| ``is_over_climate``                             | Zeigt an, ob es sich bei VTherm um den Typ `over_climate` handelt                                                                                                                                                                 |
+| ``is_over_climate_valve``                       | Zeigt an, ob es sich bei dem VTherm um den Typ `over_climate_valve` handelt (`over_climate` mit direkter Ventilsteuerung)                                                                                                         |
+| **ABSCHNITT `specific_states`**                 | ------                                                                                                                                                                                                                            |
+| ``is_on``                                       | true, wenn VTherm eingeschaltet ist (`hvac_mode` ungleich "Off")                                                                                                                                                                  |
+| ``last_central_mode``                           | TDer zuletzt verwendete zentrale Betriebsmodus (None, wenn VTherm nicht zentral gesteuert wird)                                                                                                                                   |
+| ``last_update_datetime``                        | Datum und Uhrzeit dieses Zustands im ISO-8866-Format                                                                                                                                                                              |
+| ``ext_current_temperature``                     | Die aktuelle Außentemperatur                                                                                                                                                                                                      |
+| ``last_temperature_datetime``                   | Datum und Uhrzeit im ISO 8866-Format des letzten Empfangs der Raumtemperatur                                                                                                                                                      |
+| ``last_ext_temperature_datetime``               | Datum und Uhrzeit im ISO 8866-Format des letzten Empfangs der Außentemperatur                                                                                                                                                     |
+| ``should_device_be_active``                     | true, wenn der Bezugswert aktiv ist                                                                                                                                                                                               |
+| ``device_actives``                              | Die Liste der zugeordneten Geräte, die derzeit als aktiv angezeigt werden                                                                                                                                                         |
+| ``nb_device_actives``                           | Die Anzahl der zugeordneten Geräte, die derzeit als aktiv gelten                                                                                                                                                                  |
+| ``ema_temp``                                    | Die aktuelle Durchschnittstemperatur. Berechnet als exponentieller gleitender Durchschnitt der vorherigen Werte. Wird zur Berechnung von `temperature_slope` verwendet.                                                           |
+| ``temperature_slope``                           | Die aktuelle Temperatursteigung in °/Stunde                                                                                                                                                                                       |
+| ``hvac_off_reason``                             | Gibt den Grund für die Abschaltung von VTherm (hvac_off) an. Mögliche Werte sind "Fenster", "Automatischer Start/Stopp", "Manuell" oder "Ruhemodus".                                                                              |
+| ``hvac_mode_reason``                            | Gibt den Grund für den aktuellen VTherm-Modus (hvac_mode) an. Mögliche Werte sind "Fenster", "Automatischer Start/Stopp" (je nach Stopp-Modus: off, fan-only oder dry), "Zentralmodus", "Sicherheit", "Manuell" oder "Ruhemodus". |
+| ``total_energy``                                | Eine Schätzung des Gesamtenergieverbrauchs dieses VTherm                                                                                                                                                                          |
+| ``last_change_time_from_vtherm``                | Datum und Uhrzeit der letzten von VTherm vorgenommenen Änderung                                                                                                                                                                   |
+| ``messages``                                    | Eine Liste von Meldungen, die die Berechnung des aktuellen Zustands erläutern. Siehe [Zustandsmeldungen](#zustandsmeldungen)                                                                                                      |
+| ``unavailable_underlying_entities``             | Die Liste der zugrunde liegenden Entitäten (Climate, Switch, Ventil, Öffnungs-/Schließgrad-Nummern...), die nach dem Start des VTherm `unavailable` oder `unknown` sind. Leer, wenn alle verfügbar sind                           |
+| ``is_sleeping``                                 | Zeigt an, dass sich der VTherm im Ruhemodus befindet (gilt für `over_climate` mit direkter Ventilsteuerung und `over_valve`)                                                                                                      |
+| ``is_recalculate_scheduled``                    | Zeigt an, dass die Neuberechnung des zugeordneten Zustands mittels Zeitfilterung verzögert wurde, um die Interaktionsanzahl mit den gesteuerten Geräten zu begrenzen                                                              |
+| **ABSCHNITT `configuration`**                   | ------                                                                                                                                                                                                                            |
+| ``ac_mode``                                     | true, wenn das Gerät neben dem Heizbetrieb auch den Kühlbetrieb unterstützt                                                                                                                                                       |
+| ``type``                                        | Der VTherm-Typ (`over_switch`, `over_valve`, `over_climate`, `over_climate_valve`)                                                                                                                                                |
+| ``is_controlled_by_central_mode``               | true, wenn der VTherm zentral gesteuert werden kann                                                                                                                                                                               |
+| ``target_temperature_step``                     | Der Zieltemperaturschritt (entspricht `target_temp_step`)                                                                                                                                                                         |
+| ``minimal_activation_delay_sec``                | Die minimale Aktivierungsverzögerung in Sekunden (gilt nur für TPI)                                                                                                                                                               |
+| ``minimal_deactivation_delay_sec``              | Die minimale Deaktivierungsverzögerung in Sekunden (gilt nur für TPI)                                                                                                                                                             |
+| ``timezone``                                    | Die für Datums- und Zeitangaben verwendete Zeitzone                                                                                                                                                                               |
+| ``temperature_unit``                            | Die verwendete Temperatureinheit                                                                                                                                                                                                  |
+| ``is_used_by_central_boiler``                   | Gibt an, ob der VTherm den zentralen Heizkessel steuern kann                                                                                                                                                                      |
+| ``max_on_percent``                              | Der maximale Leistungswert in Prozent (gilt nur für TPI)                                                                                                                                                                          |
+| ``have_valve_regulation``                       | Gibt an, ob der VTherm die Regelung über eine direkte Ventilsteuerung nutzt (`over_climate` mit Ventilsteuerung)                                                                                                                  |
+| ``cycle_min``                                   | Die Zyklusdauer in Minuten                                                                                                                                                                                                        |
+| **ABSCHNITT `preset_temperatures`**             | ------                                                                                                                                                                                                                            |
+| ``[eco/confort/boost]_temp``                    | Die für die Voreinstellung xxx konfigurierte Temperatur                                                                                                                                                                           |
+| ``[eco/confort/boost]_away_temp``               | Die für die Voreinstellung xxx konfigurierte Temperatur, wenn die Anwesenheit deaktiviert ist oder not_home                                                                                                                       |
+| **ABSCHNITT `current_state`**                   | ------                                                                                                                                                                                                                            |
+| ``hvac_mode``                                   | Der berechnete Strommodus                                                                                                                                                                                                         |
+| ``target_temperature``                          | Die berechnete aktuelle Temperatur                                                                                                                                                                                                |
+| ``preset``                                      | Die berechnete Stromvoreinstellung                                                                                                                                                                                                |
+| **ABSCHNITT `requested_state`**                 | ------                                                                                                                                                                                                                            |
+| ``hvac_mode``                                   | Der vom Benutzer angeforderte Modus                                                                                                                                                                                               |
+| ``target_temperature``                          | Die vom Benutzer gewünschte Temperatur                                                                                                                                                                                            |
+| ``preset``                                      | Die vom Benutzer angeforderte Voreinstellung                                                                                                                                                                                      |
+| **ABSCHNITT `presence_manager`**                | ------ nur wenn `is_presence_configured` den Wert `true` hat                                                                                                                                                                      |
+| ``presence_sensor_entity_id``                   | Die für die Anwesenheitserkennung verwendete Entität                                                                                                                                                                              |
+| ``presence_state``                              | `on`, wenn eine Anwesenheit festgestellt wird. `off`, wenn keine Anwesenheit festgestellt wird                                                                                                                                    |
+| **ABSCHNITT `motion_manager`**                  | ------ nur wenn `is_motion_configured` den Wert `true` hat                                                                                                                                                                        |
+| ``motion_sensor_entity_id``                     | Die zur Bewegungserkennung verwendete Entität                                                                                                                                                                                     |
+| ``motion_state``                                | `on`, wenn eine Bewegung erkannt wird. `off`, wenn keine Bewegung erkannt wird                                                                                                                                                    |
+| ``motion_delay_sec``                            | Die Verzögerung in Sekunden bei der Bewegungserkennung, wenn der Sensor von `aus` auf `ein` umschaltet                                                                                                                            |
+| ``motion_off_delay_sec``                        | Die Verzögerung in Sekunden bei fehlender Bewegungserkennung, wenn der Sensor von `ein` auf `aus` wechselt                                                                                                                        |
+| ``motion_preset``                               | Die zu verwendende Voreinstellung, wenn eine Bewegung erkannt wird                                                                                                                                                                |
+| ``no_motion_preset``                            | Die zu verwendende Voreinstellung, wenn keine Bewegung erkannt wird                                                                                                                                                               |
+| **ABSCHNITT `power_manager`**                   | ------ nur wenn `is_power_configured` den Wert `true` hat                                                                                                                                                                         |
+| ``power_sensor_entity_id``                      | Die Entity, die die Daten zum Stromverbrauch des Haushalts bereitstellt                                                                                                                                                           |
+| ``max_power_sensor_entity_id``                  | Die Entity, die vor dem Abschalten die maximal zulässige Leistung liefert                                                                                                                                                         |
+| ``overpowering_state``                          | `on`, wenn eine Überlast erkannt wird. Andernfalls `off`.                                                                                                                                                                         |
+| ``device_power``                                | Die Leistungsaufnahme des zugeordneten Geräts im aktiven Zustand                                                                                                                                                                  |
+| ``power_temp``                                  | Die Temperatur, die bei Aktivierung des Lastabwurf verwendet werden soll                                                                                                                                                          |
+| ``current_power``                               | Der aktuelle Stromverbrauch im Haushalt, wie er vom Sensor `power_sensor_entity_id` gemeldet wird                                                                                                                                 |
+| ``current_max_power``                           | Die vom Sensor `max_power_sensor_entity_id` gemeldete maximal zulässige Leistung                                                                                                                                                  |
+| ``mean_cycle_power``                            | Eine Schätzung der durchschnittlichen Leistungsaufnahme der Anlage über einen Zyklus hinweg                                                                                                                                       |
+| **ABSCHNITT `window_manager`**                  | ------ nur wenn `is_window_configured` oder `is_window_auto_configured` den Wert `true` hat                                                                                                                                       |
+| ``window_state``                                | `on`, wenn die Fensteröffnungserkennung per Sensor aktiv ist. Andernfalls `off`.                                                                                                                                                  |
+| ``window_auto_state``                           | `on`, wenn die Erkennung geöffneter Fenster durch den automatischen Erkennungsalgorithmus aktiv ist. Andernfalls `off`.                                                                                                           |
+| ``window_action``                               | Die Aktion, die ausgeführt wird, wenn die Erkennung eines offenen Fensters aktiv ist. Mögliche Werte sind `window_frost_temp`, `window_eco_temp`, `window_turn_off`, `window_fan_only`.                                           |
+| ``is_window_bypass``                            | `true`, wenn die Umgehung der Fenstererkennung aktiviert ist                                                                                                                                                                      |
+| ``window_sensor_entity_id``                     | Der Sensor zur Erkennung geöffneter Fenster (sofern `is_window_configured`)                                                                                                                                                       |
+| ``window_delay_sec``                            | Die Verzögerung bis zur Erkennung, wenn sich der Sensorstatus von `off` auf `on` ändert                                                                                                                                           |
+| ``window_off_delay_sec``                        | Die Verzögerung vor der Erkennung endet, wenn sich der Sensorstatus von `on` auf `off` ändert.                                                                                                                                    |
+| ``window_auto_open_threshold``                  | Der Schwellenwert für die automatische Erkennung in °/Stunde                                                                                                                                                                      |
+| ``window_auto_close_threshold``                 | Der Schwellenwert für das Ende der Erkennung in °/Stunde                                                                                                                                                                          |
+| ``window_auto_max_duration``                    | Die maximale Dauer der automatischen Erkennung in Minuten                                                                                                                                                                         |
+| **ABSCHNITT `safety_manager`**                  | ------                                                                                                                                                                                                                            |
+| ``safety_state``                                | Der Sicherheitsstatus. `on` oder `off`                                                                                                                                                                                            |
+| ``safety_delay_min``                            | Die Verzögerung bis zur Aktivierung des Sicherheitsmodus, wenn einer der beiden Temperatursensoren keine Messwerte mehr übermittelt                                                                                               |
+| ``safety_min_on_percent``                       | Heizungsanteil, unterhalb dessen der Thermostat nicht in den Sicherheitsmodus wechselt (nur für TPI)                                                                                                                              |
+| ``safety_default_on_percent``                   | Heizleistung in Prozent, die verwendet wird, wenn sich der Thermostat im Sicherheitsmodus befindet (nur für TPI)                                                                                                                  |
+| **ABSCHNITT `auto_start_stop_manager`**         | ------ nur wenn `is_auto_start_stop_configured`                                                                                                                                                                                   |
+| ``is_auto_stop_detected``                       | `true`, wenn der automatische Stopp ausgelöst wird                                                                                                                                                                                |
+| ``auto_start_stop_enable``                      | `true`, wenn die Funktion zum automatischen Starten/Stoppen autorisiert ist                                                                                                                                                       |
+| ``auto_start_stop_level``                       | Die Stufe für Auot-Start/Stopp. Mögliche Werte sind `auto_start_stop_none`, `auto_start_stop_very_slow`, `auto_start_stop_slow`, `auto_start_stop_medium`, `auto_start_stop_fast`                                                 |
+| ``auto_start_stop_dtmin``                       | Der Parameter `dt` in Minuten für den Algorithmus zum automatischen Starten/Stoppen                                                                                                                                               |
+| ``auto_start_stop_accumulated_error``           | Der Wert `accumulated_error` des Auto-Start/Stopp-Algorithmus                                                                                                                                                                     |
+| ``auto_start_stop_accumulated_error_threshold`` | Der Schwellwert `accumulated_error` des Auto-Start/Stopp-Algorithmus                                                                                                                                                              |
+| ``auto_start_stop_last_switch_date``            | Datum und Uhrzeit der letzten Umschaltung durch den Auto-Start/Stopp-Algorithmus                                                                                                                                                  |
+| ``auto_start_stop_stop_mode``                   | Der bei einem automatischen Stopp angewendete Modus. Mögliche Werte sind `off`, `fan_only` oder `dry`                                                                                                                             |
+| **ABSCHNITT `timed_preset_manager`**            | ------                                                                                                                                                                                                                            |
+| ``is_active``                                   | `true` wenn ein zeitgesteuertes Preset aktiv ist, sonst `false`                                                                                                                                                                   |
+| ``preset``                                      | Der Name des aktiven zeitgesteuerten Presets (oder `null` wenn keines)                                                                                                                                                            |
+| ``original_preset``                             | Das Preset, das am Ende des zeitgesteuerten Presets wiederhergestellt wird (oder `null` wenn keines)                                                                                                                              |
+| ``end_time``                                    | Enddatum/-zeit des zeitgesteuerten Presets (ISO-Format, oder `null` wenn keines)                                                                                                                                                  |
+| ``remaining_time_min``                          | Verbleibende Zeit in Minuten bis zum Ende des zeitgesteuerten Presets (Ganzzahl)                                                                                                                                                  |
+| ``is_manual_override``                          | `true`, wenn das aktive zeitgesteuerte Preset eine manuelle Übersteuerung ist                                                                                                                                                     |
+| ``resume_preset``                               | Das durch die manuelle Übersteuerung unterbrochene zeitgesteuerte Preset, das an ihrem Ende fortgesetzt wird (oder `null`)                                                                                                        |
+| ``resume_end_time``                             | Enddatum/-zeit des unterbrochenen zeitgesteuerten Presets (ISO-Format, oder `null`)                                                                                                                                               |
+| **ABSCHNITT `vtherm_over_switch`**              | ------ nur mit  `is_over_switch`                                                                                                                                                                                                  |
+| ``is_inversed``                                 | `true`, wenn der Befehl invertiert ist (Pilotleitung mit Diode)                                                                                                                                                                   |
+| ``keep_alive_sec``                              | Die Keep-Alive-Verzögerung oder 0, falls nicht konfiguriert                                                                                                                                                                       |
+| ``underlying_entities``                         | Die Liste zu steuernder Entities der zugeordneten Geräte                                                                                                                                                                          |
+| ``on_percent``                                  | Der vom TPI-Algorithmus berechnete "On"-Prozentsatz                                                                                                                                                                               |
+| ``on_time_sec``                                 | Die Einschaltdauer in Sekunden muss ```on_percent * cycle_min``` betragen.                                                                                                                                                        |
+| ``off_time_sec``                                | Die Ausschaltdauer in Sekunden muss ```(1 - on_percent) * cycle_min``` betragen.                                                                                                                                                  |
+| ``function``                                    | Der für die Zyklusberechnung verwendete Algorithmus                                                                                                                                                                               |
+| ``tpi_coef_int``                                | Der „coef_int“ des TPI-Algorithmus                                                                                                                                                                                                |
+| ``tpi_coef_ext``                                | Der ``coef_ext`` des TPI-Algorithmus                                                                                                                                                                                              |
+| ``calculated_on_percent``                       | Der vom TPI-Algorithmus berechnete Rohwert „on_percent“                                                                                                                                                                           |
+| ``vswitch_on_commands``                         | Die Liste der benutzerdefinierten Befehle zum Aktivieren der Zugeordneten                                                                                                                                                         |
+| ``vswitch_off_commands``                        | Die Liste der benutzerdefinierten Befehle zum Deaktivieren der Zugeordneten                                                                                                                                                       |
+| **ABSCHNITT `vtherm_over_climate`**             | ------ nur mit `is_over_climate` oder `is_over_climate_valve`                                                                                                                                                                     |
+| ``start_hvac_action_date``                      | Datum und Uhrzeit der letzten Einschaltung (`hvac_action`)                                                                                                                                                                        |
+| ``underlying_entities``                         | Die Liste zu steuernder Entities der zugeordneten Geräte                                                                                                                                                                          |
+| ``is_regulated``                                | `true`, wenn die Selbstregulierung konfiguriert ist                                                                                                                                                                               |
+| ``auto_fan_mode``                               | Der Auto-Lüfter-Modus. Kann `auto_fan_none`, `auto_fan_low`, `auto_fan_medium`, `auto_fan_high`, `auto_fan_turbo` sein.                                                                                                           |
+| ``current_auto_fan_mode``                       | Der aktuelle Auto-Lüfter-Modus. Kann `auto_fan_none`, `auto_fan_low`, `auto_fan_medium`, `auto_fan_high`, `auto_fan_turbo` sein.                                                                                                  |
+| ``auto_activated_fan_mode``                     | Der aktivierte Auto-Lüfter-Modus Kann `auto_fan_none`, `auto_fan_low`, `auto_fan_medium`, `auto_fan_high`, `auto_fan_turbo` sein.                                                                                                 |
+| ``auto_deactivated_fan_mode``                   | Der deaktivierte Auto-Lüfter-Modus. Kann `auto_fan_none`, `auto_fan_low`, `auto_fan_medium`, `auto_fan_high`, `auto_fan_turbo` sein.                                                                                              |
+| ``follow_underlying_temp_change``               | `true`, wenn VTherm Änderungen berücksichtigen soll, die direkt am zugeordneten Gerät vorgenommen werden.                                                                                                                         |
+| ``auto_regulation_use_device_temp``             | `true`, wenn VTherm die zugeordnete Temperatur verwenden soll (sollte normalerweise nicht verwendet werden)                                                                                                                       |
+| **UNTERABSCHNITT `regulation`**                 | ------ nur mit  `is_regulated`                                                                                                                                                                                                    |
+| ``regulated_target_temperature``                | Durch Selbstregelung berechnete Zieltemperatur                                                                                                                                                                                    |
+| ``auto_regulation_mode``                        | Der Selbstregel-Modus. Kann `auto_regulation_none`, `auto_regulation_valve`, `auto_regulation_slow`, `auto_regulation_light`, `auto_regulation_medium`, `auto_regulation_strong`, `auto_regulation_expert` sein.                  |
+| ``regulation_accumulated_error``                | Der `regulation_accumulated_error`-Wert des Selbstregelungs-Algorithmus                                                                                                                                                           |
+| **ABSCHNITT `vtherm_over_valve`**               | ------ nur mit  `is_over_valve`                                                                                                                                                                                                   |
+| ``valve_open_percent``                          | Der prozentuale Ventilöffnungsgrad                                                                                                                                                                                                |
+| ``underlying_entities``                         | Die Liste zu steuernder Entities der zugeordneten Geräte                                                                                                                                                                          |
+| ``on_percent``                                  | Der vom TPI-Algorithmus berechnete `on`-Prozentsatz                                                                                                                                                                               |
+| ``on_time_sec``                                 | Die Einschaltdauer in Sekunden muss ```on_percent * cycle_min``` betragen.                                                                                                                                                        |
+| ``off_time_sec``                                | Die Ausschaltdauer in Sekunden muss ```(1 - on_percent) * cycle_min``` betragen.                                                                                                                                                  |
+| ``function``                                    | Der für die Zyklusberechnung verwendete Algorithmus                                                                                                                                                                               |
+| ``tpi_coef_int``                                | Der ``coef_int`` des TPI-Algorithmus                                                                                                                                                                                              |
+| ``tpi_coef_ext``                                | Der ``coef_ext`` des TPI-Algorithmus                                                                                                                                                                                              |
+| ``auto_regulation_dpercent``                    | Das Ventil wird nicht angesteuert, wenn die Öffnungsdifferenz kleiner als dieser Wert ist.                                                                                                                                        |
+| ``auto_regulation_period_min``                  | Der Wert des Zeitfilterparameters in Minuten. Entspricht dem Mindestintervall zwischen zwei Ventilbefehlen (ohne vom Benutzer vorgenommene Änderungen).                                                                           |
+| ``last_calculation_timestamp``                  | Datum und Uhrzeit des letzten Befehls zum Öffnen des Ventils                                                                                                                                                                      |
+| ``calculated_on_percent``                       | Der vom TPI-Algorithmus berechnete ``on_percent``-Rohwert                                                                                                                                                                         |
+| **ABSCHNITT `vtherm_over_climate_valve`**       | ------ nur mit  `is_over_climate_valve`                                                                                                                                                                                           |
+| ``have_valve_regulation``                       | Gibt an, ob VTherm die Regelung über eine direkte Ventilsteuerung nutzt (`over_climate` mit Ventilsteuerung). Ist in diesem Fall immer `true`.                                                                                    |
+| **UNTERABSCHNITT `valve_regulation`**           | ------ nur mit `have_valve_regulation`                                                                                                                                                                                            |
+| ``underlyings_valve_regulation``                | Die Liste der Entities, welche das öffnen (`opening degrees`), schliessen (`closing_degrees`) vom Ventil und die Kalibrierung (`offset_calibration`) steuern.                                                                     |
+| ``valve_open_percent``                          | Der prozentuale Ventilöffnungsgrad nach Anwendung des zulässigen Mindestwerts (siehe `min_opening_degrees`)                                                                                                                       |
+| ``on_percent``                                  | Der vom TPI-Algorithmus berechnete `On`-Prozentsatz                                                                                                                                                                               |
+| ``power_percent``                               | Der prozentuale Leistungsanteil                                                                                                                                                                                                   |
+| ``function``                                    | Der für die Zyklusberechnung verwendete Algorithmus                                                                                                                                                                               |
+| ``tpi_coef_int``                                | Der ``coef_int`` des TPI-Algorithmus                                                                                                                                                                                              |
+| ``tpi_coef_ext``                                | Der ``coef_ext`` des TPI-Algorithmus                                                                                                                                                                                              |
+| ``min_opening_degrees``                         | Die Liste der zulässigen Mindestöffnungen (ein Wert pro zugeordnetem Gerät)                                                                                                                                                       |
+| ``auto_regulation_dpercent``                    | Das Ventil wird nicht angesteuert, wenn die Öffnungsdifferenz kleiner als dieser Wert ist.                                                                                                                                        |
+| ``auto_regulation_period_min``                  | Der Wert des Zeitfilterparameters in Minuten. Entspricht dem Mindestintervall zwischen zwei Ventilbefehlen (ohne vom Benutzer vorgenommene Änderungen).                                                                           |
+| ``last_calculation_timestamp``                  | Datum und Uhrzeit des letzten Befehls zum Öffnen des Ventils                                                                                                                                                                      |
 
-## Für _VTherm_
-
-| Attribut                          | Bedeutung                                                                                                                                                               |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ``hvac_modes``                    | Liste der vom Thermostat unterstützten Modi                                                                                                                             |
-| ``temp_min``                      | Die Mindesttemperatur                                                                                                                                                   |
-| ``temp_max``                      | Die Höchsttemperatur                                                                                                                                                    |
-| ``preset_modes``                  | Die sichtbaren Voreinstellungen für diesen Thermostat. Die versteckten Voreinstellungen werden hier nicht angezeigt                                                     |
-| ``temperature_actuelle``          | Die vom Sensor gemessene aktuelle Temperatur                                                                                                                            |
-| ``temperature``                   | Die Zieltemperatur                                                                                                                                                      |
-| ``action_hvac``                   | Die vom Heizgerät gerade ausgeführte Aktion. Kann Leerlauf oder Heizen sein                                                                                             |
-| ``preset_mode``                   | Die aktuell ausgewählte Voreinstellung. Kann einer der 'preset_modes' oder eine versteckte Voreinstellung wie zB. `power` sein                                          |
-| ``[eco/confort/boost]_temp``      | Die für die Voreinstellung xxx konfigurierte Temperatur                                                                                                                 |
-| ``[eco/confort/boost]_away_temp`` | Die für die Voreinstellung xxx konfigurierte Temperatur, wenn die Anwesenheit deaktiviert ist oder not_home                                                             |
-| ``temp_power``                    | Die bei der Ausfallerkennung verwendete Temperatur                                                                                                                      |
-| ``on_percent``                    | Der vom TPI-Algorithmus berechnete Prozentsatz                                                                                                                          |
-| ``on_time_sec``                   | Die Einschaltdauer in Sekunden. Muss ```on_percent * cycle_min``` sein                                                                                                  |
-| ``off_time_sec``                  | Die Stillstandszeit in Sekunden. Muss ```(1 - on_percent) * cycle_min``` sein                                                                                           |
-| ``cycle_min``                     | Der Berechnungszyklus in Minuten                                                                                                                                        |
-| ``function``                      | Der Algorithmus zur Berechnung des Zyklus                                                                                                                               |
-| ``tpi_coef_int``                  | Der ``coef_int`` des TPI-Algorithmus                                                                                                                                    |
-| ``tpi_coef_ext``                  | Der ``coef_ext`` des TPI-Algorithmus                                                                                                                                    |
-| ``saved_preset_mode``             | Die letzte Voreinstellung, die vor der automatischen Umschaltung der Voreinstellung verwendet wurde                                                                     |
-| ``saved_target_temp``             | Die letzte Temperatur, die vor der automatischen Umschaltung verwendet wurde                                                                                            |
-| ``window_state``                  | Der letzte bekannte Status des Fenstersensors. Keiner, wenn das Fenster nicht konfiguriert ist                                                                          |
-| ``is_window_bypass``              | True, wenn die Umgehung (ByPass) der Öffnungserkennung aktiviert ist                                                                                                    |
-| ``motion_state``                  | Der letzte bekannte Status des Bewegungssensors. Keiner, wenn keine Bewegung konfiguriert ist                                                                           |
-| ``overpowering_state``            | Der letzte bekannte Status des Überlastsensors. Keiner, wenn die Powermanagement/Energieverwaltung nicht konfiguriert ist                                               |
-| ``presence_state``                | Der letzte bekannte Status des Anwesenheitssensors. Keiner, wenn die Anwesenheitsverwaltung nicht konfiguriert ist                                                      |
-| ``safety_delay_min``              | Die Verzögerungszeit bis zur Aktivierung des Sicherheitsmodus, wenn einer der beiden Temperatursensoren keine Messwerte mehr sendet.                                    |
-| ``safety_min_on_percent``         | Prozentsatz der Heizleistung, unterhalb dessen der Thermostat aus Sicherheitsgründen nicht schaltet                                                                     |
-| ``safety_default_on_percent``     | Der Heizungsprozentsatz, der verwendet wird, wenn sich der Thermostat im Sicherheitsmodus befindet                                                                      |
-| ``last_temperature_datetime``     | Datum und Uhrzeit im ISO8866-Format des letzten Empfangs der Innentemperatur                                                                                            |
-| ``last_ext_temperature_datetime`` | Datum und Uhrzeit im ISO8866-Format des letzten Empfangs der Außentemperatur                                                                                            |
-| ``safety_state``                  | Der Sicherheitsstatus. true oder false                                                                                                                                  |
-| ``minimal_activation_delay_sec``  | Die minimale Aktivierungszeit in Sekunden                                                                                                                               |
-| ``last_update_datetime``          | Datum und Uhrzeit des Zustands im ISO8866-Format                                                                                                                        |
-| ``friendly_name``                 | Der Name des Thermostats                                                                                                                                                |
-| ``supported_features``            | Eine Kombination aller Funktionen, die von diesem Thermostat unterstützt werden. Weitere Informationen finden Sie in der offiziellen Dokumentation zur Klimaintegration |
-| ``valve_open_percent``            | Der Ventilöffnungsprozentsatz                                                                                                                                           |
-| ``regulated_target_temperature``  | Die durch die Selbstregelung berechnete Solltemperatur                                                                                                                  |
-| ``is_inversed``                   | True, wenn der Befehl invertiert ist (Pilotdraht mit Diode)                                                                                                             |
-| ``is_controlled_by_central_mode`` | True, wenn VTherm zentral gesteuert werden kann                                                                                                                         |
-| ``last_central_mode``             | Der zuletzt verwendete zentrale Modus (None, wenn VTherm nicht zentral gesteuert wird)                                                                                  |
-| ``is_used_by_central_boiler``     | Gibt an, ob VTherm den Zentralheizungskessel steuern kann                                                                                                               |
-| ``auto_start_stop_enable``        | Gibt an, ob VTherm sich selbst starten/stoppen darf                                                                                                                     |
-| ``auto_start_stop_level``         | Zeigt den Stand der Auto-Start/Stopp-Funktion an                                                                                                                        |
-| ``hvac_off_reason``               | Gibt den Grund für die Abschaltung (hvac_off) des VTherm an. Dies kann Window, Auto-start/stop oder manuell sein.                                                       |
-| ``last_change_time_from_vtherm``  | Datum/Uhrzeit der letzten Änderung durch VTherm                                                                                                                         |
-| ``nb_device_actives``             | Die Anzahl der zugeordneten Geräte, die derzeit als aktiv angesehen werden                                                                                              |
-| ``device_actives``                | Die Liste der zugrunde liegenden Geräte, die derzeit als aktiv angesehen werden                                                                                         |
-
-## Für die zentrale Konfiguration
+### Für die zentrale Konfiguration
 
 Folgende benutzerdefinierten Attribute der zentralen Konfiguration sind unter "Entwicklungstools / Status" für die Entität `binary_sensor.central_configuration_central_boiler` verfügbar:
 
@@ -514,7 +646,7 @@ friendly_name: Central boiler
 
 Diese Angaben werden bei einer Hilfeanfrage benötigt.
 
-# Statusmeldungen
+## Statusmeldungen
 
 Das benutzerdefinierte Attribut `specific_states.messages` enthält eine Liste von Mitteilungscodes, die den aktuellen Status erklären. Die Mitteilungen können sein:
 | Code                                | Bedeutung                                                                                                            |
@@ -528,5 +660,22 @@ Das benutzerdefinierte Attribut `specific_states.messages` enthält eine Liste v
 | `target_temp_activity_detected`     | Die Zieltemperatur wurde durch die Bewegungserkennung erzwungen.                                                     |
 | `target_temp_activity_not_detected` | Die Zieltemperatur wurde durch das Fehlen von Bewegung erzwungen.                                                    |
 | `target_temp_absence_detected`      | Die Solltemperatur wurde durch die Abwesenheitserkennung erzwungen.                                                  |
+| `underlying_unavailable`            | Mindestens eine zugrunde liegende Entität ist nicht verfügbar oder unbekannt (siehe `unavailable_underlying_entities`)|
 
-Hinweis: Diese Meldungen sind in der [VTherm UI Card](documentation/de/additions.md#versatile-thermostat-ui-card) unter dem Informationssymbol verfügbar.
+Hinweis: Diese Meldungen sind in der [VTherm UI Card](additions.md#die-versatile-thermostat-ui-card) unter dem Informationssymbol verfügbar.
+
+### `hvac_action` mit direkter Ventilsteuerung
+
+Bei einem `over_climate`-VTherm mit direkter Ventilsteuerung wird `hvac_action` anhand der tatsächlichen Ventilöffnung und des letzten Öffnungsbefehls berechnet. Der Wert hängt nicht von der von der zugrunde liegenden Climate-Entität gemeldeten Aktion ab.
+
+| VTherm-Bedingung           | Ventilbedingung                                                                                                      | Ergebnis für `hvac_action` | Hinweise                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------- |
+| Interner Modus ist `SLEEP` | Jede physische Öffnung, auch 100 %                                                                                   | `off`                      | Erzwungener Zustand: Das Ventil kann ohne Heiz- oder Zentralheizungsanforderung geöffnet bleiben. |
+| Nicht `SLEEP`              | Mindestens ein geregeltes Ventil hat eine tatsächliche Öffnung, die strikt größer als `100 - max_closing_degree` ist | `heating`                  | Der Vergleich ist strikt.                                                                         |
+| Nicht `SLEEP`              | Kein Ventil heizt, aber mindestens ein Ventil hat einen positiven letzten Öffnungsbefehl                             | `idle`                     | Das Ventil wurde zum Öffnen angewiesen, gilt aber nicht als physisch aktiv.                       |
+| Nicht `SLEEP`              | Alle Ventile haben als letzten Öffnungsbefehl `0`                                                                    | `off`                      | Es steht keine Öffnung aus.                                                                       |
+| Nicht `SLEEP`              | Alle Ventile haben keinen vorherigen Öffnungsbefehl                                                                  | `off`                      | Typischer Fall beim Start oder ohne Befehl.                                                       |
+| Nicht `SLEEP`              | Die Ventilöffnung entspricht `100 - max_closing_degree`                                                              | `idle`                     | Gleichheit führt nicht zu `heating`, wenn ein positiver Befehl erhalten bleibt.                   |
+| Nicht `SLEEP`              | Mehrere Ventile, von denen mindestens eines heizt                                                                    | `heating`                  | `heating` hat Vorrang.                                                                            |
+| Nicht `SLEEP`              | Mehrere Ventile, keines heizt, aber mindestens eines ist im Leerlauf                                                 | `idle`                     | Rückfall nach `heating`.                                                                          |
+| Nicht `SLEEP`              | Mehrere Ventile, alle sind aus                                                                                       | `off`                      | Es bleibt kein aktives oder ausstehendes Ventil.                                                  |

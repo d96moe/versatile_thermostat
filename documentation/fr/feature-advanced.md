@@ -13,6 +13,7 @@
   - [Actions disponibles](#actions-disponibles)
   - [Configuration avancée globale](#configuration-avancée-globale)
   - [Conseils pratiques](#conseils-pratiques)
+  - [Durée de dérogation manuelle](#durée-de-dérogation-manuelle)
   - [Réparer l'état incorrect des équipements](#réparer-létat-incorrect-des-équipements)
     - [Pourquoi cette fonctionnalité ?](#pourquoi-cette-fonctionnalité--1)
     - [Cas d'usage](#cas-dusage)
@@ -21,6 +22,7 @@
     - [Paramètres](#paramètres)
     - [Attributs exposés](#attributs-exposés-1)
     - [Limitations et sécurité](#limitations-et-sécurité)
+  - [Étape suivante](#étape-suivante)
 
 ## Pourquoi cette fonctionnalité ?
 
@@ -65,9 +67,11 @@ Un défi particulier vient des capteurs à pile qui n'envoient leurs données qu
 
 Pour configurer les paramètres avancés de sécurité :
 
-1. Ouvrez la configuration de votre _VTherm_
-2. Accédez aux paramètres de configuration générale
-3. Déroulez jusqu'à la section "Configuration avancée"
+1. Ouvrez la configuration de votre _VTherm_,
+2. Choisissez le menu « Paramètres avancés »,
+3. Avec une configuration centrale, la case « Utiliser la configuration centrale avancée » est cochée et les valeurs centrales s'appliquent : décochez-la pour saisir des valeurs propres à ce _VTherm_.
+
+Sans configuration centrale, la case est décochée et ces paramètres sont nécessaires pour finaliser la création du _VTherm_.
 
 Le formulaire de configuration avancée est le suivant :
 
@@ -151,6 +155,16 @@ versatile_thermostat:
 
    ![Mode sécurité](images/safety-mode-icon.png).
 
+## Durée de dérogation manuelle
+
+Le paramètre **Durée de dérogation manuelle** (`manual_override_duration_min`, en minutes) permet à _VTherm_ de revenir automatiquement au preset précédent quelque temps après un changement manuel de la température cible. Il est défini dans la configuration centrale et peut être surchargé dans la configuration avancée propre à chaque _VTherm_.
+
+| Paramètre                        | Description                                                                                                                                   | Valeur par défaut |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| **Durée de dérogation manuelle** | Durée en minutes au bout de laquelle un changement manuel de température est annulé au profit du preset précédent. `0` désactive la fonction. | 0                 |
+
+Voir [dérogation manuelle avec retour automatique](feature-timed-preset.md#dérogation-manuelle-avec-retour-automatique) pour le fonctionnement détaillé.
+
 ## Réparer l'état incorrect des équipements
 
 ### Pourquoi cette fonctionnalité ?
@@ -184,20 +198,21 @@ Cette fonctionnalité est particulièrement utile pour :
 4. **Compte les tentatives** : le nombre de réparations consécutives est limité pour éviter les boucles infinies
 5. **Contrôle le délai d'activation** : la fonctionnalité ne s'active qu'après un délai minimum pour laisser les équipements finir leur initialisation
 
+Chaque équipement sous-jacent est contrôlé après 10 secondes sans commande envoyée avec succès à cet objet. Le contrôle a lieu au prochain cycle existant ; des commandes fréquentes, notamment le keep-alive, peuvent le reporter indéfiniment.
+
 ### Configuration
 
 Cette fonctionnalité se configure dans l'interface de configuration du _VTherm_ :
 
-1. Ouvrez la configuration de votre _VTherm_
-2. Accédez aux paramètres de configuration générale
-3. Déroulez jusqu'à la section "Configuration avancée"
-4. Activez l'option **"Reparer l'état incorrect des équipements"**
+1. Ouvrez la configuration de votre _VTherm_,
+2. Choisissez le menu « Paramètres avancés » et décochez « Utiliser la configuration centrale avancée » (ou activez l'option dans la configuration centrale),
+3. Activez l'option **"Reparer l'état incorrect des équipements"**
 
 ### Paramètres
 
-| Paramètre                    | Description                                                                                                                                                         | Valeur par défaut |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| **Reparer l'état incorrect** | Active ou désactive la détection et réparation automatique des discordances d'état. Quand activée, chaque discordance détectée provoque un re-envoi de la commande. | Désactivé         |
+| Paramètre                    | Description                                                                                   | Valeur par défaut |
+| ---------------------------- | --------------------------------------------------------------------------------------------- | ----------------- |
+| **Reparer l'état incorrect** | Active ou désactive la détection et réparation automatique des discordances d'état éligibles. | Désactivé         |
 
 > ![Astuce](images/tips.png) _*Paramètres système internes*_
 >
@@ -245,4 +260,13 @@ Le compteur `consecutive_repair_count` vous permet de :
 
 7. **Relance régulière** : après 5 tentatives de réparation échouées, la réparation se met en pause pour éviter les boucles infinies. Elle reprend après 10 cycles sans réparation, permettant de nouvelles tentatives en cas de problème intermittent.
 
-````
+
+## Étape suivante
+
+Cliquez sur « Finaliser la création » dans le menu de configuration : votre _VTherm_ est opérationnel.
+
+Pour aller plus loin :
+
+- installez la carte UI et un planificateur, présentés dans les [compléments indispensables](additions.md),
+- découvrez les autres fonctions dans le [sommaire de la documentation](presentation.md#sommaire-de-la-documentation),
+- en cas de problème, consultez les [dépannages](troubleshooting.md).

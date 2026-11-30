@@ -6,8 +6,12 @@
     - [Principe](#principe)
     - [Délai minimal d'activation ou de désactivation](#délai-minimal-dactivation-ou-de-désactivation)
     - [Seuils haut et bas d'activation de l'algorithme](#seuils-haut-et-bas-dactivation-de-lalgorithme)
+  - [Autres algorithmes (plugins)](#autres-algorithmes-plugins)
+    - [SmartPI (recommandé)](#smartpi-recommandé)
+    - [Autres algorithmes](#autres-algorithmes)
   - [L'algorithme d'auto-régulation (sans contrôle de la vanne)](#lalgorithme-dauto-régulation-sans-contrôle-de-la-vanne)
   - [L'algorithme de la fonction d'auto-start/stop](#lalgorithme-de-la-fonction-dauto-startstop)
+  - [Étape suivante](#étape-suivante)
 
 ## L'algorithme TPI
 
@@ -20,7 +24,7 @@ Les `over_climate` avec auto-régulation qui ne contrôlent pas directement la v
 
 ### Configurez les coefficients de l'algorithme TPI
 
-Si votre _Vtherm_ a un TPI et que vous sélectionnez l'option "TPI" vous menu, vous arriverez sur cette page :
+Si votre _VTherm_ utilise l'algorithme TPI, choisissez l'option « Paramètres TPI » du menu. Une première page demande s'il faut utiliser la configuration TPI centrale (« Utiliser la configuration TPI centrale », cochée par défaut si une configuration centrale existe). Sans configuration centrale, la case est décochée et ces valeurs sont nécessaires pour finaliser la création. Décochez la case pour saisir des valeurs propres à ce _VTherm_ ; vous arrivez alors sur cette page :
 
 ![image](images/config-tpi.png)
 
@@ -28,12 +32,13 @@ Si votre _Vtherm_ a un TPI et que vous sélectionnez l'option "TPI" vous menu, v
 
 | Paramètre | Description | Nom d'attribut |
 |-----------|-------------|---------------|
-| **Coefficient interne** | Le coefficient `coef_int` de l'algorithme TPI. | `tpi_coef_int` |
-| **Coefficient externe** | Le coefficient `coef_ext` de l'algorithme TPI. | `tpi_coef_ext` |
-| **Délai d'activation** | Durée minimale d'activation en secondes. | `minimal_activation_delay` |
-| **Délai d'extinction** | Durée minimale d'extinction en secondes. | `minimal_deactivation_delay` |
-| **Seuil haut** | Écart de température (°C ou K) au-dessus duquel l'algorithme sera éteint. | `tpi_threshold_high` |
-| **Seuil bas** | Écart de température (°C ou K) en dessous duquel l'algorithme sera activé. | `tpi_threshold_low` |
+| **Coefficient interne** | Le coefficient `coef_int` de l'algorithme TPI. Défaut : `0.6`. | `tpi_coef_int` |
+| **Coefficient externe** | Le coefficient `coef_ext` de l'algorithme TPI. Défaut : `0.01`. | `tpi_coef_ext` |
+| **Délai d'activation** | Durée minimale d'activation en secondes. Défaut : `10`. | `minimal_activation_delay` |
+| **Délai d'extinction** | Durée minimale d'extinction en secondes. Défaut : `0`. | `minimal_deactivation_delay` |
+| **Seuil haut** | Écart de température (°C ou K) au-dessus duquel l'algorithme sera éteint. Défaut : `0` (désactivé). | `tpi_threshold_high` |
+| **Seuil bas** | Écart de température (°C ou K) en dessous duquel l'algorithme sera activé. Défaut : `0` (désactivé). | `tpi_threshold_low` |
+| **Activer l'apprentissage Auto TPI** | Apprend automatiquement les coefficients du TPI. Cf. [Auto TPI](feature-autotpi.md). | `auto_tpi_mode` |
 
 
 ### Principe
@@ -65,8 +70,9 @@ Idem avec le deuxième délai (`minimal_deactivation_delay_sec`) en secondes lui
 
 Depuis la version 7.4, deux seuils supplémentaires sont disponibles. Ils permettent de couper (resp. mettre en marche) l'algorithme TPI lui même en fonction de l'écart entre la consigne et la température courante.
 
-Si la température monte et que l'écart est supérieur au seuil haut alors le radiateur est coupé (ie. le on_percent est forcé à 0).
-Si la température descend et que l'écart est inférieur au seuil bas alors le radiateur est relancé (ie le on_percent est calculé avec l'algo tel que présenté ci-dessus).
+Si la température dépasse la consigne de plus que le seuil haut alors le radiateur est coupé (ie. le on_percent est forcé à 0).
+Le radiateur reste coupé jusqu'à ce que la température dépasse la consigne de moins que le seuil bas. Il est alors relancé (ie le on_percent est calculé avec l'algo tel que présenté ci-dessus).
+Entre les deux seuils, l'état précédent est conservé. La décision ne dépend que de la température courante, pas de sa tendance : elle n'est donc pas affectée par un long intervalle entre deux mesures de température.
 
 Ces deux seuils permettent de couper le cycle d'extinction / allumage lorsque la température dépasse la consigne. Un hystéresis permet d'éviter un bagottement rapide.
 
@@ -80,6 +86,18 @@ Exemples:
 > 2. les 2 valeurs sont nécessaires. Si vous laissez une à 0, aucun seuils ne sera appliqué. En effet, les 2 sont nécessaires pour avoir un fonctionnement correct.
 > 3. en cas de pilotage (mode Refroidissement), les tests sont inversés mais le principe reste le même.
 > 4. le seuil haut devrait toujours est supérieur au seuil bas. Même en cas de refroidissement
+
+## Autres algorithmes (plugins)
+
+En plus de l'algorithme TPI intégré, d'autres algorithmes de régulation peuvent être installés sous forme de plugins externes. Ils sont utilisables par les _VTherm_ qui utilisent l'algorithme TPI : `over_switch`, `over_valve` et `over_climate` avec contrôle direct de la vanne. Une fois le plugin installé, son algorithme peut être choisi dans le champ de choix de l'algorithme de la configuration.
+
+### SmartPI (recommandé)
+
+[SmartPI](https://www.versatile-thermostat.org/fr/plugins/#kipk/vtherm_smartpi) est le plugin d'algorithme recommandé. C'est un régulateur PI avancé construit autour d'un modèle thermique de la pièce : il apprend la capacité de chauffe de la pièce, son taux de déperdition thermique et son temps mort, puis utilise ce modèle pour calculer une commande de chauffage bien plus précise qu'un algorithme à coefficients fixes comme le TPI. Voir la [documentation de SmartPI](https://github.com/KipK/vtherm_smartpi/blob/master/documentation/fr/vtherm_smartpi.md).
+
+### Autres algorithmes
+
+D'autres algorithmes sont disponibles, comme un algorithme simple à hystérésis ou un algorithme dédié aux poêles à granulés. La liste complète se trouve dans le [catalogue des plugins](https://www.versatile-thermostat.org/fr/plugins/?family=algorithm).
 
 ## L'algorithme d'auto-régulation (sans contrôle de la vanne)
 
@@ -110,3 +128,6 @@ L'algorithme utilisé dans la fonction d'auto-start/stop est le suivant :
 
 La fonction est décrite dans le détail [ici](https://github.com/jmcollin78/versatile_thermostat/issues/585).
 
+## Étape suivante
+
+[Les presets](feature-presets.md) : choisir dans le menu « Pre-réglages » d'utiliser ou non les presets de la configuration centrale ; les températures se règlent ensuite avec les entités du _VTherm_.

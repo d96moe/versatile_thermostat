@@ -9,8 +9,6 @@ from homeassistant.core import HomeAssistant, callback, Event, State
 
 from homeassistant.const import (
     UnitOfTime,
-    UnitOfPower,
-    UnitOfEnergy,
     PERCENTAGE,
 )
 
@@ -58,8 +56,6 @@ from .const import (
     CONF_AUTO_TPI_MODE,
     overrides,
 )
-
-THRESHOLD_WATT_KILO = 100
 
 _LOGGER = get_vtherm_logger(__name__)
 
@@ -155,10 +151,11 @@ async def async_setup_entry(
 class EnergySensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a Energy sensor which exposes the energy"""
 
+    _attr_translation_key = "energy"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the energy sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Energy"
         self._attr_unique_id = f"{self._device_name}_energy"
 
     @callback
@@ -166,15 +163,18 @@ class EnergySensor(VersatileThermostatBaseEntity, SensorEntity):
         """Called when my climate have change"""
         # _LOGGER.debug("%s - climate state change", self._attr_unique_id)
 
-        energy = self.my_climate.total_energy
-        if energy is None:
+        energy_wh = self.my_climate.total_energy
+        if energy_wh is None:
             return
 
-        if math.isnan(energy) or math.isinf(energy):
+        if math.isnan(energy_wh) or math.isinf(energy_wh):
             raise ValueError(f"Sensor has illegal state {self.my_climate.total_energy}")
 
+        # Convert from internal Wh to display unit (Wh or kWh)
+        displayed_energy = self.my_climate.power_manager.from_watts(energy_wh, self.my_climate.power_manager.power_unit)
+
         old_state = self._attr_native_value
-        self._attr_native_value = round(energy, self.suggested_display_precision)
+        self._attr_native_value = round(displayed_energy, self.suggested_display_precision)
         if old_state != self._attr_native_value:
             self.async_write_ha_state()
         return
@@ -200,10 +200,7 @@ class EnergySensor(VersatileThermostatBaseEntity, SensorEntity):
         if not self.my_climate:
             return None
 
-        if self.my_climate.power_manager.device_power > THRESHOLD_WATT_KILO:
-            return UnitOfEnergy.WATT_HOUR
-        else:
-            return UnitOfEnergy.KILO_WATT_HOUR
+        return self.my_climate.power_manager.energy_unit
 
     @property
     def suggested_display_precision(self) -> int | None:
@@ -214,10 +211,11 @@ class EnergySensor(VersatileThermostatBaseEntity, SensorEntity):
 class MeanPowerSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a power sensor which exposes the mean power in a cycle"""
 
+    _attr_translation_key = "mean_power_cycle"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the energy sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Mean power cycle"
         self._attr_unique_id = f"{self._device_name}_mean_power_cycle"
 
     @callback
@@ -233,12 +231,17 @@ class MeanPowerSensor(VersatileThermostatBaseEntity, SensorEntity):
             raise ValueError(f"Sensor has illegal state {mean_cycle_power}")
 
         mean_cycle_power = float(mean_cycle_power)
+        # Convert from internal Watts to display unit
+        displayed_power = self.my_climate.power_manager.from_watts(mean_cycle_power, self.my_climate.power_manager.power_unit)
 
         old_state = self._attr_native_value
-        self._attr_native_value = round(
-            mean_cycle_power,
-            self.suggested_display_precision,
-        )
+        if displayed_power is None:
+            self._attr_native_value = None
+        else:
+            self._attr_native_value = round(
+                displayed_power,
+                self.suggested_display_precision,
+            )
         if old_state != self._attr_native_value:
             self.async_write_ha_state()
         return
@@ -260,13 +263,10 @@ class MeanPowerSensor(VersatileThermostatBaseEntity, SensorEntity):
         if not self.my_climate:
             return None
 
-        if self.my_climate.power_manager.device_power > THRESHOLD_WATT_KILO:
-            return UnitOfPower.WATT
-        else:
-            return UnitOfPower.KILO_WATT
+        return self.my_climate.power_manager.power_unit
 
     @property
-    def suggested_display_precision(self) -> int | None:
+    def suggested_display_precision(self) -> int:
         """Return the suggested number of decimal digits for display."""
         return 3
 
@@ -274,10 +274,11 @@ class MeanPowerSensor(VersatileThermostatBaseEntity, SensorEntity):
 class OnPercentSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a on percent sensor which exposes the on_percent in a cycle"""
 
+    _attr_translation_key = "power_percent"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the energy sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Power percent"
         self._attr_unique_id = f"{self._device_name}_power_percent"
 
     @callback
@@ -332,10 +333,11 @@ class OnPercentSensor(VersatileThermostatBaseEntity, SensorEntity):
 class AutoTpiSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of the Auto TPI Learning state"""
 
+    _attr_translation_key = "auto_tpi_learning"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the Auto TPI sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Auto TPI Learning State"
         self._attr_unique_id = f"{self._device_name}_auto_tpi_learning"
         self._attr_icon = "mdi:brain"
 
@@ -359,12 +361,9 @@ class AutoTpiSensor(VersatileThermostatBaseEntity, SensorEntity):
 
         # Determine state
         if manager.learning_active:
-            if manager.is_in_bootstrap:
-                self._attr_native_value = "Bootstrap"
-            else:
-                self._attr_native_value = "Active"
+            self._attr_native_value = "active"
         else:
-            self._attr_native_value = "Off" # Or "Completed" / "Idle" depending on context, but "Off" implies not learning.
+            self._attr_native_value = "off" # Or "Completed" / "Idle" depending on context, but "Off" implies not learning.
 
         # Update attributes
         # Update attributes
@@ -376,23 +375,7 @@ class AutoTpiSensor(VersatileThermostatBaseEntity, SensorEntity):
             "model_confidence": manager.confidence,  # Model confidence (R² or percentage)
             "last_learning_status": manager.state.last_learning_status,  # Reason for last learning outcome
             "learning_start_dt": manager.state.learning_start_date,
-            "allow_kint_boost_on_stagnation": manager.state.allow_kint_boost,
-            "allow_kext_compensation_on_overshoot": manager.state.allow_kext_overshoot,
-            "bootstrap_failure_count": manager.state.bootstrap_failure_count,
         }
-
-        # Add mode-specific attributes
-        if manager._current_hvac_mode == "cool":
-            self._attr_extra_state_attributes.update({
-                "max_capacity_cool": manager.state.max_capacity_cool,
-            })
-        else:
-            self._attr_extra_state_attributes.update({
-                "max_capacity_heat": manager.state.max_capacity_heat,
-                "capacity_heat_status": "learning" if manager.is_in_bootstrap else "learned",
-                "capacity_heat_value": manager.state.max_capacity_heat,
-                "capacity_heat_count": manager.state.capacity_heat_learn_count,
-            })
 
         # Add calculated TPI coefficients
         calculated = manager.get_calculated_params()
@@ -407,10 +390,11 @@ class AutoTpiSensor(VersatileThermostatBaseEntity, SensorEntity):
 class ValveOpenPercentSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a on percent sensor which exposes the on_percent in a cycle"""
 
+    _attr_translation_key = "valve_open_percent"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the energy sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Valve open percent"
         self._attr_unique_id = f"{self._device_name}_valve_open_percent"
 
     @callback
@@ -453,10 +437,11 @@ class ValveOpenPercentSensor(VersatileThermostatBaseEntity, SensorEntity):
 class OnTimeSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a on time sensor which exposes the on_time_sec in a cycle"""
 
+    _attr_translation_key = "on_time"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the energy sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "On time"
         self._attr_unique_id = f"{self._device_name}_on_time"
 
     @callback
@@ -502,10 +487,11 @@ class OnTimeSensor(VersatileThermostatBaseEntity, SensorEntity):
 class OffTimeSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a on time sensor which exposes the off_time_sec in a cycle"""
 
+    _attr_translation_key = "off_time"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the energy sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Off time"
         self._attr_unique_id = f"{self._device_name}_off_time"
 
     @callback
@@ -550,10 +536,11 @@ class OffTimeSensor(VersatileThermostatBaseEntity, SensorEntity):
 class LastTemperatureSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a last temperature datetime sensor"""
 
+    _attr_translation_key = "last_temperature_date"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the last temperature datetime sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Last temperature date"
         self._attr_entity_registry_enabled_default = False
         self._attr_unique_id = f"{self._device_name}_last_temp_datetime"
 
@@ -580,10 +567,11 @@ class LastTemperatureSensor(VersatileThermostatBaseEntity, SensorEntity):
 class LastExtTemperatureSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a last external temperature datetime sensor"""
 
+    _attr_translation_key = "last_external_temperature_date"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the last temperature datetime sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Last external temperature date"
         self._attr_entity_registry_enabled_default = False
         self._attr_unique_id = f"{self._device_name}_last_ext_temp_datetime"
 
@@ -610,10 +598,11 @@ class LastExtTemperatureSensor(VersatileThermostatBaseEntity, SensorEntity):
 class TemperatureSlopeSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a sensor which exposes the temperature slope curve"""
 
+    _attr_translation_key = "temperature_slope"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the slope sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Temperature slope"
         self._attr_unique_id = f"{self._device_name}_temperature_slope"
 
     @callback
@@ -667,10 +656,11 @@ class TemperatureSlopeSensor(VersatileThermostatBaseEntity, SensorEntity):
 class RegulatedTemperatureSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a Energy sensor which exposes the energy"""
 
+    _attr_translation_key = "regulated_temperature"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the regulated temperature sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "Regulated temperature"
         self._attr_unique_id = f"{self._device_name}_regulated_temperature"
 
     @callback
@@ -718,10 +708,11 @@ class RegulatedTemperatureSensor(VersatileThermostatBaseEntity, SensorEntity):
 class EMATemperatureSensor(VersatileThermostatBaseEntity, SensorEntity):
     """Representation of a Exponential Moving Average temp"""
 
+    _attr_translation_key = "ema_temperature"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the regulated temperature sensor"""
         super().__init__(hass, unique_id, entry_infos.get(CONF_NAME))
-        self._attr_name = "EMA temperature"
         self._attr_unique_id = f"{self._device_name}_ema_temperature"
 
     @callback
@@ -770,6 +761,10 @@ class NbActiveDeviceForBoilerSensor(SensorEntity):
     """Representation of the  number of VTherm
     which are active and configured to activate the boiler"""
 
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "nb_device_active_boiler"
+
     # TODO remove all listener mecanisms
     _entity_component_unrecorded_attributes = SensorEntity._entity_component_unrecorded_attributes.union(  # pylint: disable=protected-access
         frozenset({"active_device_ids"})
@@ -780,7 +775,6 @@ class NbActiveDeviceForBoilerSensor(SensorEntity):
         self._hass = hass
         self._config_id = unique_id
         self._device_name = entry_infos.get(CONF_NAME)
-        self._attr_name = "Nb device active for boiler"
         self._attr_unique_id = "nb_device_active_boiler"
         self._attr_value = self._attr_native_value = None  # default value
         self._entities = []
@@ -953,10 +947,11 @@ class TotalPowerActiveDeviceForBoilerSensor(NbActiveDeviceForBoilerSensor):
     """Representation of the total power of VTherm
     which are active and configured to activate the boiler"""
 
+    _attr_translation_key = "total_power_active_boiler"
+
     def __init__(self, hass: HomeAssistant, unique_id, name, entry_infos) -> None:
         """Initialize the energy sensor"""
         super().__init__(hass, unique_id, name, entry_infos)
-        self._attr_name = "Total power active for boiler"
         self._attr_unique_id = "total_power_active_boiler"
         self._attr_value = self._attr_native_value = None  # default value
         self._cancel_listener_power: callable | None = None
@@ -968,6 +963,10 @@ class TotalPowerActiveDeviceForBoilerSensor(NbActiveDeviceForBoilerSensor):
     @property
     def device_class(self) -> SensorDeviceClass | None:
         return SensorDeviceClass.POWER
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        return VersatileThermostatAPI.get_vtherm_api(self._hass).central_power_manager.power_unit
 
     @property
     def suggested_display_precision(self) -> int | None:
@@ -1060,6 +1059,9 @@ class TotalPowerActiveDeviceForBoilerSensor(NbActiveDeviceForBoilerSensor):
         active_device_ids = []
 
         for entity in self._entities:
+            if getattr(entity, "is_sleeping", False) is True:
+                continue
+
             mean_cycle_power = entity.power_manager.mean_cycle_power
             if mean_cycle_power is None or mean_cycle_power <= 0:
                 continue
@@ -1074,7 +1076,11 @@ class TotalPowerActiveDeviceForBoilerSensor(NbActiveDeviceForBoilerSensor):
 
             total_active_power += mean_cycle_power
 
-        self._attr_native_value = total_active_power
+        central_power_manager = VersatileThermostatAPI.get_vtherm_api(self._hass).central_power_manager
+        self._attr_native_value = central_power_manager.from_watts(
+            total_active_power,
+            central_power_manager.power_unit,
+        )
         self._attr_active_device_ids = active_device_ids
 
         self.async_write_ha_state()

@@ -1,14 +1,18 @@
 # pylint: disable=line-too-long, too-many-lines, abstract-method
-""" A climate over climate classe """
-import logging
+"""A climate over climate classe"""
+
+import inspect
+import math
+
 from vtherm_api.log_collector import get_vtherm_logger
-from typing import Optional
+from typing import Any, Optional
 
 from datetime import timedelta, datetime
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, State, callback
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval, EventStateChangedData, async_call_later
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_time_interval, async_call_later
 from homeassistant.components.climate import (
     HVACAction,
     ClimateEntityFeature,
@@ -27,6 +31,9 @@ from .vtherm_hvac_mode import VThermHvacMode
 
 _LOGGER = get_vtherm_logger(__name__)
 
+AUTO_FAN_PLUGIN_DOMAIN = "vtherm_auto_fan_extended"
+AUTO_FAN_PLUGIN_TARGET_VTHERM_KEY = "target_vtherm_unique_id"
+
 HVAC_ACTION_ON = [  # pylint: disable=invalid-name
     HVACAction.COOLING,
     HVACAction.DRYING,
@@ -36,6 +43,9 @@ HVAC_ACTION_ON = [  # pylint: disable=invalid-name
 
 class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
     """Representation of a base class for a Versatile Thermostat over a climate"""
+
+    # Cleanup must also run when a synchronous hook raises cancellation.
+    # pylint: disable=broad-exception-caught
 
     _entity_component_unrecorded_attributes = BaseThermostat._entity_component_unrecorded_attributes.union(  # pylint: disable=protected-access
         frozenset(
@@ -64,6 +74,13 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
         self._auto_activated_fan_mode: str | None = None
         self._auto_deactivated_fan_mode: str | None = None
         self._follow_underlying_temp_change: bool = False
+        self._underlying_temperature_candidates: dict[str, dict[str, Any]] = {}
+        self._underlying_temperature_candidate_version = 0
+        self._underlying_temperature_observed: dict[str, float | None] = {}
+        self._underlying_temperature_status: dict[str, str] = {}
+        self._underlying_tracking_attempts = 0
+        self._underlying_tracking_suspended = False
+        self._underlying_tracking_reason = "tracking_armed"
         self._last_regulation_change = None  # NowClass.get_now(hass)
         self._sync_entity_list: list[str] = []
         self._sync_with_calibration: bool = False
@@ -153,7 +170,51 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
         else:
             self._attr_hvac_action = HVACAction.OFF
 
-    async def _send_regulated_temperature(self, force=False):
+    @property
+    def _setpoint_modifiers(self) -> list:
+        """The configured external feature managers which adjust the regulated temperature, in the order they were registered"""
+        modifiers = []
+        for manager in self._external_managers:
+            if not hasattr(manager, "adjust_regulated_temperature"):
+                continue
+            try:
+                if manager.is_configured:
+                    modifiers.append(manager)
+            except Exception as exc:  # pylint: disable=broad-except
+                _LOGGER.error("%s - Error while reading is_configured of external feature manager '%s': %s", self, manager.name, exc)
+        return modifiers
+
+    def _adjust_regulated_temperature(self, regulated_temp: float, regulation_step: float, command_cause: str | None) -> float:
+        """Let the external feature managers adjust the regulated temperature before it is sent. Each one receives the value returned by the
+        previous one. A faulty plugin must not break the regulation: when it fails, returns None or returns something which is not a finite
+        number, the value it received is kept."""
+        for manager in self._setpoint_modifiers:
+            try:
+                adjusted_temp = manager.adjust_regulated_temperature(regulated_temp, regulation_step, command_cause)
+            except Exception as exc:  # pylint: disable=broad-except
+                _LOGGER.error("%s - Error while adjusting the regulated temperature with external feature manager '%s': %s", self, manager.name, exc)
+                continue
+            if adjusted_temp is None:
+                continue
+            if inspect.iscoroutine(adjusted_temp):
+                # The method must not be a coroutine: close it to avoid a "never awaited" warning
+                adjusted_temp.close()
+            if isinstance(adjusted_temp, bool) or not isinstance(adjusted_temp, (int, float)) or not math.isfinite(adjusted_temp):
+                _LOGGER.warning("%s - External feature manager '%s' returned an invalid regulated temperature (%s). It is ignored", self, manager.name, adjusted_temp)
+                continue
+            regulated_temp = adjusted_temp
+        return regulated_temp
+
+    @overrides
+    async def _before_underlying_hvac_mode_change(self, _command_cause: str | None = None):
+        """Send the regulated temperature first when a plugin adjusts it and a device is off, so that the device does not start at its own
+        stored setpoint. A device which already runs, or which changed its mode by itself, does not need it."""
+        if _command_cause == COMMAND_CAUSE_UNDERLYING_TRACKING or not self._setpoint_modifiers:
+            return
+        if self.vtherm_hvac_mode in (VThermHvacMode_HEAT, VThermHvacMode_COOL) and any(VThermHvacMode_OFF == under.hvac_mode for under in self._underlyings):
+            await self._send_regulated_temperature(force=True, _command_cause=_command_cause)
+
+    async def _send_regulated_temperature(self, force=False, _command_cause: str | None = None):
         """Sends the regulated temperature to all underlying"""
 
         self.stop_recalculate_later()
@@ -174,6 +235,35 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
             )
             return
 
+        if self.vtherm_hvac_mode not in (VThermHvacMode_HEAT, VThermHvacMode_COOL):
+            _LOGGER.debug(
+                "%s - auto-regulation is disabled cause VTherm hvac_mode is %s (not heat nor cool). Sending the raw target temperature",
+                self,
+                self.vtherm_hvac_mode,
+            )
+            # Outside of heat/cool the device is active but must receive the original
+            # (non regulated) target temperature. Force the regulated temperature to the
+            # target temperature and send it to all underlyings only when it differs from
+            # the last sent value, to avoid resending the same setpoint on each cycle.
+            self._regulated_target_temp = self.target_temperature
+            for under in self._underlyings:
+                if not under.is_initialized:
+                    continue
+                target_temp = under.clamp_sent_value(self.target_temperature)
+                if _command_cause == COMMAND_CAUSE_UNDERLYING_TRACKING and under.underlying_target_temperature == target_temp:
+                    continue
+                if under.last_sent_temperature == target_temp:
+                    continue
+                await under.set_temperature(
+                    target_temp,
+                    self._attr_max_temp,
+                    self._attr_min_temp,
+                    command_cause=_command_cause,
+                )
+            # Reset the timer of last regulation change to avoid time delta too high
+            self._last_regulation_change = self.now
+            return
+
         _LOGGER.info(
             "%s - Calling ThermostatClimate._send_regulated_temperature force=%s",
             self,
@@ -181,7 +271,7 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
         )
 
         if not force and not self.check_auto_regulation_period_min(self.now):
-            self.do_send_regulated_temp_later()
+            self.do_send_regulated_temp_later(_command_cause)
             return
 
         self._regulation_algo.set_target_temp(self.target_temperature)
@@ -211,6 +301,9 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
         else:
             new_regulated_temp = self.target_temperature
 
+        if self._setpoint_modifiers:
+            new_regulated_temp = self._adjust_regulated_temperature(new_regulated_temp, regulation_step, _command_cause)
+
         _LOGGER.info(
             "%s - Regulated temp have changed to %.1f. Resend it to underlyings",
             self,
@@ -219,6 +312,8 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
 
         self._last_regulation_change = self.now
         for under in self._underlyings:
+            if not under.is_initialized:
+                continue
             # issue 348 - use device temperature if configured as offset
             offset_temp = 0
             device_temp = 0
@@ -232,7 +327,10 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
             ):
                 offset_temp = device_temp - self.current_temperature
 
-            target_temp = round_to_nearest(new_regulated_temp + offset_temp, regulation_step)
+            target_temp = under.clamp_sent_value(round_to_nearest(new_regulated_temp + offset_temp, regulation_step))
+
+            if not force and target_temp == under.last_sent_temperature:
+                continue
 
             # The dtemp is the difference between the new target temp and the last sent temperature to the underlying.
             # If the dtemp is too low, we consider that there is no need to send a new temperature to the underlying because it
@@ -249,6 +347,9 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
                 )
                 continue
 
+            if _command_cause == COMMAND_CAUSE_UNDERLYING_TRACKING and under.underlying_target_temperature == target_temp:
+                continue
+
             _LOGGER.debug(
                 "%s - The device offset temp for regulation is %.2f - internal temp is %.2f. New target is %.2f",
                 self,
@@ -261,19 +362,20 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
                 target_temp,
                 self._attr_max_temp,
                 self._attr_min_temp,
+                command_cause=_command_cause,
             )
 
         # Update regulated_target_temp after the loop to avoid affecting dtemp calculation for other underlyings
         self._regulated_target_temp = new_regulated_temp
 
-    def do_send_regulated_temp_later(self):
+    def do_send_regulated_temp_later(self, _command_cause: str | None = None):
         """A utility function to set the temperature later on an underlying"""
         # For over climate we do nothing because the temperature is set in the main loop
         _LOGGER.debug("%s - do_set_temperature_later call", self)
 
         async def callback_send_regulated_temp(_):
             """Callback to send the regulated temperature"""
-            await self._send_regulated_temperature()
+            await self._send_regulated_temperature(_command_cause=_command_cause)
             self.update_custom_attributes()
             self.async_write_ha_state()
 
@@ -416,8 +518,10 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
                     DOMAIN,
                 )
 
-        if not self._regulation_algo:
-            # A default empty algo (which does nothing)
+        if self._auto_regulation_mode == CONF_AUTO_REGULATION_NONE or not self._regulation_algo:
+            # A default empty algo (which does nothing). It must also replace any
+            # previously active algo when switching to None at runtime, else the
+            # old regulator keeps sending regulated setpoints to the underlyings.
             self._regulation_algo = PITemperatureRegulator(self.target_temperature, 0, 0, 0, 0, 0, True)
 
     def choose_auto_fan_mode(self, auto_fan_mode: str):
@@ -440,8 +544,8 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
                 return None
 
         def determine_fan_mode_contains_speed(fan_modes: list[str]) -> bool:
-            """Determine if the fan_modes contains speed modes by searching for the keywords "low"/"1"."""
-            for val in ["low", "1"]:
+            """Determine if the fan_modes contains speed modes by searching for the keywords "low"/"1"/"one"/"speed_1"/"on_low"."""
+            for val in ["low", "1", "one", "speed_1", "on_low"]:
                 if find_fan_mode(fan_modes, val):
                     return True
             return False
@@ -453,6 +557,12 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
                 index = speed_modes.index("low")
             elif "1" in speed_modes:
                 index = speed_modes.index("1")
+            elif "one" in speed_modes:
+                index = speed_modes.index("one")
+            elif "speed_1" in speed_modes:
+                index = speed_modes.index("speed_1")
+            elif "on_low" in speed_modes:
+                index = speed_modes.index("on_low")
 
             if index > -1 and index >= len(speed_modes) / 2:
                 speed_modes.reverse()
@@ -562,9 +672,6 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
             )
         )
 
-        # Synchronize temperature if activated
-        await self.synchronize_device_temperature()
-
     @overrides
     def restore_specific_previous_state(self, old_state: State):
         """Restore my specific attributes from previous state"""
@@ -598,6 +705,23 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
             "auto_activated_fan_mode": self._auto_activated_fan_mode,
             "auto_deactivated_fan_mode": self._auto_deactivated_fan_mode,
             "follow_underlying_temp_change": self._follow_underlying_temp_change,
+            "underlying_temperature_tracking": {
+                "attempts": self._underlying_tracking_attempts,
+                "suspended": self._underlying_tracking_suspended,
+                "reason": self._underlying_tracking_reason,
+                "underlyings": {
+                    under.entity_id: {
+                        "requested_temperature": self.requested_state.target_temperature,
+                        "last_sent_temperature": under.last_sent_temperature,
+                        "observed_temperature": self._underlying_temperature_observed.get(under.entity_id),
+                        "status": self._underlying_temperature_status.get(under.entity_id),
+                        "candidate_temperature": (
+                            self._underlying_temperature_candidates[under.entity_id]["temperature"] if under.entity_id in self._underlying_temperature_candidates else None
+                        ),
+                    }
+                    for under in self._underlyings
+                },
+            },
             "auto_regulation_use_device_temp": self.auto_regulation_use_device_temp,
         }
 
@@ -696,13 +820,14 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
 
         write_event_log(_LOGGER, self, f"Underlying climate {under.entity_id}state changed from {old_state} to new_state {new_state}")
 
-        async def end_climate_changed(changes: bool):
+        async def end_climate_changed(changes: bool, preserve_temperature_candidates: bool = False):
             """To end the event management"""
             if changes:
                 self.requested_state.force_changed()
-                await self.update_states()
+                await self.update_states(_preserve_underlying_temperature_candidates=preserve_temperature_candidates)
 
         changes = False
+        mode_adopted = False
 
         # A real changes have to be managed
         _LOGGER.debug(
@@ -721,6 +846,7 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
 
         # Check that the state is defined
         if new_state.state in [STATE_UNAVAILABLE, STATE_UNKNOWN]:
+            self._cancel_underlying_temperature_candidate(under.entity_id)
             _LOGGER.info(
                 "%s - Underlying climate %s is in state %s. We consider that there is no change to do",
                 self,
@@ -728,8 +854,12 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
                 new_state.state,
             )
             await end_climate_changed(changes)
-            # TODO add a specific attribute to know that the underlying is unavailable and manage it in the error messages
+            # the unavailability is exposed by the underlying_unavailable message (see update_custom_attributes)
             return
+
+        candidate_temperature = new_target_temp if self._follow_underlying_temp_change else None
+        if new_target_temp is not None:
+            self._underlying_temperature_observed[under.entity_id] = new_target_temp
 
         # Interpretation of hvac action
         if new_hvac_action:
@@ -748,77 +878,374 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
                 self.incremente_energy()
                 changes = True
 
-        # Filter new state when received just after a change from VTherm
-        # Issue #120 - Some TRV are changing target temperature a very long time (6 sec) after the change.
-        # In that case a loop is possible if a user change multiple times during this 6 sec.
-        new_state_date_updated = new_state.last_updated if new_state.last_updated else None
-        if new_state_date_updated and self._last_change_time_from_vtherm:
-            delta = (new_state_date_updated - self._last_change_time_from_vtherm).total_seconds()
-            if delta < 10:
-                _LOGGER.info(
-                    "%s - underlying event is received less than 10 sec after command. Forget it to avoid loop",
-                    self,
-                )
-                await end_climate_changed(changes)
-                return
-
-        # Update all underlyings hvac_mode state if it has change
-        if new_hvac_mode:
+        # The delivered states, not the filtered HVAC parameter, identify a transition.
+        valid_modes = {"off", "heat", "cool", "auto", "dry", "fan_only", "heat_cool", "sleep"}
+        valid_transition = (
+            old_state is not None
+            and old_state.entity_id == under.entity_id == new_state.entity_id
+            and old_state.state in valid_modes
+            and new_state.state in valid_modes
+            and old_state.state != new_state.state
+        )
+        if valid_transition and self._follow_underlying_temp_change:
+            reported_mode = VThermHvacMode(new_state.state)
             # Issue #334 - if all underlyings are not aligned with the same hvac_mode don't change the underlying and wait they are aligned
+            can_follow_hvac_mode = True
             if self.is_over_climate:
-                for under in self._underlyings:
-                    if under.entity_id != new_state.entity_id and under.hvac_mode != self.vtherm_hvac_mode:
+                for other_under in self._underlyings:
+                    if other_under.entity_id != under.entity_id and other_under.hvac_mode != self.vtherm_hvac_mode:
                         _LOGGER.info(
                             "%s - the underlying's hvac_mode %s is not aligned with VTherm hvac_mode %s. So we don't diffuse the change to all other underlyings to avoid loops",
-                            under,
-                            under.hvac_mode,
+                            other_under,
+                            other_under.hvac_mode,
                             self.vtherm_hvac_mode,
                         )
-                        return
+                        can_follow_hvac_mode = False
+                        break
 
+            # A report already matching the effective mode can be an echo of
+            # VTherm's own command, not a new requested mode (e.g. forced OFF).
+            if (
+                can_follow_hvac_mode
+                and reported_mode != self.vtherm_hvac_mode
+                and reported_mode != self.requested_state.hvac_mode
+                and self._can_send_underlying_tracking_command()
+            ):
+                mode_adopted = self._adopt_underlying_value(under.entity_id, "mode", reported_mode)
+            else:
                 _LOGGER.debug(
-                    "%s - All underlyings have the same hvac_mode '%s'",
+                    "%s - HVAC tracking refused for %s: alignment=%s budget=%s suspended=%s",
                     self,
-                    new_hvac_mode,
+                    under.entity_id,
+                    can_follow_hvac_mode,
+                    self._underlying_tracking_attempts,
+                    self._underlying_tracking_suspended,
                 )
-            changes = True
-            # We follow the underlying hvac_mode change
-            if self._follow_underlying_temp_change:
-                _LOGGER.debug(
-                    "%s - Follow is 'on'. Changing hvac_mode for all underlying to '%s'",
-                    self,
-                    new_hvac_mode,
-                )
-                self.requested_state.set_hvac_mode(new_hvac_mode)
 
         # A quick win to known if it has change by using the self._attr_fan_mode and not only underlying[0].fan_mode
         if new_fan_mode:
             self._attr_fan_mode = new_fan_mode
             changes = True
 
-        # Manage new target temperature set if state if no other changes have been found
-        # and if a target temperature have already been sent and if the VTherm is on
-        if new_target_temp and self._follow_underlying_temp_change and not changes:
-            if under.last_sent_temperature is not None and self.vtherm_hvac_mode != VThermHvacMode_OFF:
-                _LOGGER.debug(
-                    "%s - Do temperature check. under.last_sent_temperature is %s, new_target_temp is %s",
-                    self,
-                    under.last_sent_temperature,
-                    new_target_temp,
-                )
-                _LOGGER.info(
-                    "%s - Target temp in underlying have change to %s (vs %s)",
-                    self,
-                    new_target_temp,
-                    under.last_sent_temperature,
-                )
-                await self.async_set_temperature(temperature=new_target_temp)
-                changes = True
+        if mode_adopted:
+            # Cancellation may eagerly expire a preset and reset the change flags.
+            self.requested_state.force_changed()
+            await self.update_states(_command_cause=COMMAND_CAUSE_UNDERLYING_TRACKING)
+        else:
+            await end_climate_changed(changes, preserve_temperature_candidates=True)
+        if candidate_temperature is not None:
+            if under.sent_off_recently():
+                # Issue #2185 - the device moved its own setpoint after VTherm turned it OFF: not a user gesture
+                self._cancel_underlying_temperature_candidate(under.entity_id)
+                self._underlying_temperature_status[under.entity_id] = "device_settling"
+            else:
+                self._consider_underlying_temperature_candidate(under, candidate_temperature)
 
-        await end_climate_changed(changes)
+    def _adopt_underlying_value(self, entity_id: str, kind: str, value: Any):
+        """Count a retained mutation once, even if its setter assigns then raises."""
+        state = self.requested_state
+        attribute = "hvac_mode" if kind == "mode" else "target_temperature"
+        setter = state.set_hvac_mode if kind == "mode" else state.set_target_temperature
+        before = getattr(state, attribute)
+        marker = {"adoption": kind, "value": value, "invalidation_started": False}
+        primary_error = None
+        try:
+            setter(value)
+        except BaseException as err:
+            primary_error = err
+
+        adopted = before != value and getattr(state, attribute) == value
+        if adopted:
+            try:
+                self._record_underlying_tracking_command(entity_id, marker)
+            except BaseException as err:
+                if primary_error is None:
+                    primary_error = err
+                else:
+                    _LOGGER.exception("%s - Error recording %s adoption after setter failure", self, kind)
+            if kind == "mode" and not marker["invalidation_started"]:
+                marker["invalidation_started"] = True
+                try:
+                    self._cancel_all_underlying_temperature_candidates()
+                except BaseException as err:
+                    if primary_error is None:
+                        primary_error = err
+                    else:
+                        _LOGGER.exception("%s - Error cancelling candidates after HVAC adoption", self)
+        if primary_error is not None:
+            raise primary_error
+        return adopted
+
+    def _underlying_temperature_step(self, under) -> float | None:
+        """Return the setpoint step used to detect an ambiguous underlying setpoint.
+
+        Issue #2175 - some integrations (e.g. Matter) do not publish target_temp_step:
+        fall back to the step of this thermostat.
+        """
+        step = under.target_temperature_step
+        if step is None:
+            step = self.target_temperature_step
+        return step
+
+    def _consider_underlying_temperature_candidate(self, under, temperature: float):
+        """Debounce a distinct underlying setpoint before applying it to this thermostat."""
+        if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not (-float("inf") < temperature < float("inf")):
+            self._cancel_underlying_temperature_candidate(under.entity_id)
+            self._underlying_temperature_status[under.entity_id] = "invalid"
+            return
+
+        temperature = float(temperature)
+        if not self._can_send_underlying_tracking_command():
+            self._underlying_temperature_status[under.entity_id] = "suspended"
+            return
+
+        last_sent_temperature = under.last_sent_temperature
+        if last_sent_temperature is not None:
+            difference = abs(temperature - last_sent_temperature)
+            if difference == 0:
+                self._cancel_underlying_temperature_candidate(under.entity_id)
+                self._underlying_temperature_status[under.entity_id] = "echo_possible"
+                return
+
+            underlying_step = self._underlying_temperature_step(under)
+            if underlying_step is not None and difference <= underlying_step:
+                self._cancel_underlying_temperature_candidate(under.entity_id)
+                self._underlying_temperature_status[under.entity_id] = "ambiguous"
+                _LOGGER.debug(
+                    "%s - Underlying setpoint %s is ambiguous against last sent value %s",
+                    self,
+                    temperature,
+                    last_sent_temperature,
+                )
+                return
+
+        current = self._underlying_temperature_candidates.get(under.entity_id)
+        if current and current["temperature"] == temperature:
+            return
+
+        self._cancel_underlying_temperature_candidate(under.entity_id, resume_timed_preset=False)
+        self._underlying_temperature_candidate_version += 1
+        version = self._underlying_temperature_candidate_version
+
+        async def apply_candidate(_):
+            candidate = self._underlying_temperature_candidates.get(under.entity_id)
+            state = self._hass.states.get(under.entity_id)
+            current_temperature = state.attributes.get("temperature") if state else None
+            if candidate is None or candidate["version"] != version:
+                return
+
+            latest_sent = under.last_sent_temperature
+            latest_step = self._underlying_temperature_step(under)
+            if latest_sent is not None and (temperature == latest_sent or (latest_step is not None and abs(temperature - latest_sent) <= latest_step)):
+                self._cancel_underlying_temperature_candidate(under.entity_id)
+                self._underlying_temperature_status[under.entity_id] = "echo_possible" if temperature == latest_sent else "ambiguous"
+                return
+
+            if (
+                current_temperature != temperature
+                or candidate["state_snapshot"] != self._underlying_temperature_state_snapshot()
+                or not self._follow_underlying_temp_change
+                or not self._can_send_underlying_tracking_command()
+                or any(other["version"] > version for other in self._underlying_temperature_candidates.values())
+            ):
+                self._cancel_underlying_temperature_candidate(under.entity_id)
+                return
+
+            self._underlying_temperature_candidates.pop(under.entity_id, None)
+
+            def closure_still_valid():
+                """Recheck live state after calls that may execute reentrantly."""
+                latest_state = self._hass.states.get(under.entity_id)
+                latest_sent = under.last_sent_temperature
+                latest_step = self._underlying_temperature_step(under)
+                return (
+                    self._underlying_temperature_candidate_version == version
+                    and not self._underlying_temperature_candidates
+                    and self._follow_underlying_temp_change
+                    and self._can_send_underlying_tracking_command()
+                    and candidate["state_snapshot"] == self._underlying_temperature_state_snapshot()
+                    and latest_state is not None
+                    and latest_state.attributes.get("temperature") == temperature
+                    and not (latest_sent is not None and (temperature == latest_sent or (latest_step is not None and abs(temperature - latest_sent) <= latest_step)))
+                )
+
+            # Issue #2184 - a TRV setpoint change is a manual change: with a manual override
+            # duration, revert to the previous preset later as for a change made on the VTherm.
+            # The requested preset must be read before the adoption, as in async_set_temperature.
+            previous_preset = self.requested_state.preset
+            start_override = self._timed_preset_manager.can_start_manual_override(previous_preset)
+
+            resume_attempted = False
+            try:
+                self._cancel_all_underlying_temperature_candidates(resume_timed_preset=False)
+                # A cancel handle may have registered a newer candidate or
+                # changed the requested state. Do not cancel its preset.
+                if not closure_still_valid():
+                    if not self._underlying_temperature_candidates:
+                        resume_attempted = True
+                        self._timed_preset_manager.resume_expiration()
+                    return
+                if not start_override:
+                    self._timed_preset_manager.cancel_without_revert()
+            except BaseException:
+                if not resume_attempted and not self._underlying_temperature_candidates:
+                    try:
+                        self._timed_preset_manager.resume_expiration()
+                    except BaseException:
+                        _LOGGER.exception("%s - Error resuming preset after candidate cleanup failure", self)
+                raise
+
+            # Indirect cleanup may have installed a newer intention or candidate.
+            if not closure_still_valid():
+                if not self._underlying_temperature_candidates:
+                    self._timed_preset_manager.resume_expiration()
+                return
+
+            self._adopt_underlying_value(under.entity_id, "temperature", temperature)
+            # A saturating debit may resume a preset eagerly; never overwrite a newer intention.
+            snapshot = candidate["state_snapshot"]
+            current_snapshot = self._underlying_temperature_state_snapshot()
+            if (
+                self._underlying_temperature_candidate_version != version
+                or self._underlying_temperature_candidates
+                or current_snapshot != (snapshot[0], temperature, *snapshot[2:])
+            ):
+                if not self._underlying_temperature_candidates:
+                    self._timed_preset_manager.resume_expiration()
+                return
+            self._underlying_temperature_status[under.entity_id] = "accepted"
+            under.mark_temperature_as_sent(temperature)
+            if not self._underlying_tracking_suspended:
+                self._underlying_tracking_reason = "candidate_adopted"
+
+            if not (start_override and await self._timed_preset_manager.start_manual_override(previous_preset, command_cause=COMMAND_CAUSE_UNDERLYING_TRACKING)):
+                if start_override:
+                    # The override could not start after all: drop the timed preset as without override
+                    self._timed_preset_manager.cancel_without_revert()
+                self.requested_state.set_preset(VThermPreset.NONE)
+                self.requested_state.force_changed()
+                await self.update_states(force=True, _command_cause=COMMAND_CAUSE_UNDERLYING_TRACKING)
+            self.update_custom_attributes()
+            self.async_write_ha_state()
+
+        cancel = async_call_later(self._hass, 5, apply_candidate)
+        requested = self.requested_state
+        current = self._state_manager.current_state
+        self._timed_preset_manager.pause_expiration()
+        self._underlying_temperature_candidates[under.entity_id] = {
+            "temperature": temperature,
+            "version": version,
+            "cancel": cancel,
+            "state_snapshot": (
+                requested.hvac_mode,
+                requested.target_temperature,
+                requested.preset,
+                current.hvac_mode,
+                current.target_temperature,
+                current.preset,
+            ),
+        }
+        self._underlying_temperature_status[under.entity_id] = "candidate_pending"
+
+    def _cancel_underlying_temperature_candidate(self, entity_id: str, resume_timed_preset: bool = True):
+        """Cancel a pending candidate for one underlying climate entity."""
+        candidate = self._underlying_temperature_candidates.pop(entity_id, None)
+        if candidate:
+            primary_error = None
+            try:
+                candidate["cancel"]()
+            except BaseException as err:
+                primary_error = err
+            finally:
+                if entity_id not in self._underlying_temperature_candidates:
+                    self._underlying_temperature_status[entity_id] = "cancelled"
+                if resume_timed_preset and not self._underlying_temperature_candidates:
+                    try:
+                        self._timed_preset_manager.resume_expiration()
+                    except BaseException as err:
+                        if primary_error is None:
+                            primary_error = err
+                        else:
+                            _LOGGER.exception("%s - Error resuming timed preset after cancellation failure", self)
+            if primary_error is not None:
+                raise primary_error
+
+    def _cancel_all_underlying_temperature_candidates(self, resume_timed_preset: bool = True):
+        """Cancel every pending underlying setpoint candidate."""
+        candidates = self._underlying_temperature_candidates.copy()
+        self._underlying_temperature_candidates.clear()
+        primary_error = None
+        for entity_id, candidate in candidates.items():
+            try:
+                candidate["cancel"]()
+            except BaseException as err:
+                if primary_error is None:
+                    primary_error = err
+                else:
+                    _LOGGER.exception("%s - Error cancelling candidate %s", self, entity_id)
+            finally:
+                if entity_id not in self._underlying_temperature_candidates:
+                    self._underlying_temperature_status[entity_id] = "cancelled"
+        if resume_timed_preset and not self._underlying_temperature_candidates:
+            try:
+                self._timed_preset_manager.resume_expiration()
+            except BaseException as err:
+                if primary_error is None:
+                    primary_error = err
+                else:
+                    _LOGGER.exception("%s - Error resuming timed preset", self)
+        if primary_error is not None:
+            raise primary_error
+
+    def _on_external_command_received(self):
+        """Rearm the tracking budget for a new command received from Home Assistant."""
+        self._cancel_all_underlying_temperature_candidates()
+        self._underlying_tracking_attempts = 0
+        self._underlying_tracking_suspended = False
+        self._underlying_tracking_reason = "external_command_received"
+
+    def _underlying_temperature_state_snapshot(self):
+        """Return the VTherm requested and effective state used to validate a candidate."""
+        requested = self.requested_state
+        current = self._state_manager.current_state
+        return (
+            requested.hvac_mode,
+            requested.target_temperature,
+            requested.preset,
+            current.hvac_mode,
+            current.target_temperature,
+            current.preset,
+        )
+
+    def _can_send_underlying_tracking_command(self) -> bool:
+        """Check the shared cap before an adoption or tagged climate attempt."""
+        return not self._underlying_tracking_suspended and self._underlying_tracking_attempts < 3
+
+    def _record_underlying_tracking_command(self, entity_id: str, command: Any):
+        """Debit one adoption or tagged climate attempt and suspend after the third."""
+
+        self._underlying_tracking_attempts += 1
+        if self._underlying_tracking_attempts >= 3:
+            self._underlying_tracking_reason = "attempt_limit_reached"
+        elif isinstance(command, dict) and command.get("adoption"):
+            self._underlying_tracking_reason = f"{command['adoption']}_adopted"
+        else:
+            self._underlying_tracking_reason = "command_sent"
+        if self._underlying_tracking_attempts >= 3:
+            self._underlying_tracking_suspended = True
+            if isinstance(command, dict) and command.get("adoption") == "mode":
+                command["invalidation_started"] = True
+            self._cancel_all_underlying_temperature_candidates()
+        _LOGGER.warning(
+            "%s - tracking debit %s/3 for %s: %s",
+            self,
+            self._underlying_tracking_attempts,
+            entity_id,
+            command,
+        )
 
     @overrides
-    async def async_control_heating(self, timestamp=None, force=False) -> bool:
+    async def async_control_heating(self, timestamp=None, force=False, _command_cause: str | None = None) -> bool:
         """The main function used to run the calculation at each cycle"""
 
         if not self.is_ready:
@@ -831,13 +1258,13 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
         if old_stop != new_stop:
             _LOGGER.info("%s - Auto stop state changed from %s to %s", self, old_stop, new_stop)
             self.requested_state.force_changed()
-            await self.update_states(force=True)
+            await self.update_states(force=True, _command_cause=_command_cause)
             return True
 
         # Continue the normal async_control_heating
 
         # Send the regulated temperature to the underlyings
-        await self._send_regulated_temperature(force=force)
+        await self._send_regulated_temperature(force=force, _command_cause=_command_cause)
 
         if self._auto_fan_mode and self._auto_fan_mode != CONF_AUTO_FAN_NONE:
             await self._send_auto_fan_mode()
@@ -851,8 +1278,15 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
     def set_follow_underlying_temp_change(self, follow: bool):
         """Set the flaf follow the underlying temperature changes"""
         self._follow_underlying_temp_change = follow
+        if not follow:
+            self._cancel_all_underlying_temperature_candidates()
         self.update_custom_attributes()
         self.async_write_ha_state()
+
+    def remove_thermostat(self):
+        """Cancel pending TRV candidates before removing the thermostat."""
+        self._cancel_all_underlying_temperature_candidates(resume_timed_preset=False)
+        super().remove_thermostat()
 
     @overrides
     async def _async_temperature_changed(self, event: Event) -> callable:
@@ -870,6 +1304,12 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
         """Synchronize the device temperature by sending the offset calibration"""
 
         if not self.has_sync_entities:
+            return
+
+        # The sync entities may not be loaded yet during HA startup.
+        # The next temperature change will synchronize the device once the VTherm is ready.
+        if not self.is_ready:
+            _LOGGER.debug("%s - VTherm is not ready. Skip the device temperature synchronization", self)
             return
 
         for idx, sync_entity_id in enumerate(self._sync_entity_list):
@@ -978,6 +1418,20 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
     def regulated_target_temp(self) -> float | None:
         """Get the regulated target temperature"""
         return self._regulated_target_temp
+
+    @property
+    def regulated_target_temperature(self) -> float | None:
+        """Return the regulated target temperature used to drive the underlying."""
+        return self._regulated_target_temp
+
+    @property
+    def underlying_fan_modes(self) -> list[str] | None:
+        """Return the fan modes exposed by the underlying climate(s)."""
+        return self.fan_modes
+
+    async def async_set_underlying_fan_mode(self, fan_mode: str) -> None:
+        """Send a fan mode to the underlying climate(s)."""
+        await self.async_set_fan_mode(fan_mode)
 
     @property
     def is_regulated(self) -> bool:
@@ -1109,6 +1563,8 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
     @property
     def current_humidity(self) -> float | None:
         """Return the humidity."""
+        if self._humidity_manager.humidity_source != "none":
+            return self._humidity_manager.current_humidity
         if self.underlying_entity(0):
             return self.underlying_entity(0).current_humidity
 
@@ -1277,16 +1733,64 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
         self.update_custom_attributes()
         self.async_write_ha_state()
 
+    async def service_set_auto_fan_mode_deprecated(self, auto_fan_mode: str):
+        """Deprecated service handler for auto fan mode.
+
+        Auto fan is now managed by the vtherm_auto_fan_extended plugin.
+        """
+        config_entries = getattr(self._hass, "config_entries", None)
+        plugin_is_configured = False
+        if config_entries is not None:
+            try:
+                plugin_entries = config_entries.async_entries(AUTO_FAN_PLUGIN_DOMAIN)
+            except Exception:  # pylint: disable=broad-except
+                plugin_entries = []
+
+            # If at least one entry targets this VTherm, plugin takes ownership.
+            plugin_is_configured = any(
+                entry.data.get(AUTO_FAN_PLUGIN_TARGET_VTHERM_KEY) == self.unique_id
+                for entry in plugin_entries
+            )
+
+            # Backward compatibility: old entries without target still mean plugin ownership.
+            if not plugin_is_configured and plugin_entries:
+                plugin_is_configured = any(
+                    AUTO_FAN_PLUGIN_TARGET_VTHERM_KEY not in entry.data
+                    for entry in plugin_entries
+                )
+
+        # If plugin is not configured for this VTherm, keep legacy core behavior.
+        if not plugin_is_configured:
+            await self.service_set_auto_fan_mode(auto_fan_mode)
+            return
+
+        _LOGGER.warning(
+            "%s - set_auto_fan_mode is deprecated in core and managed by the "
+            "vtherm_auto_fan_extended plugin (requested: %s)",
+            self,
+            auto_fan_mode,
+        )
+        raise HomeAssistantError(
+            "The set_auto_fan_mode service is now managed by the "
+            "vtherm_auto_fan_extended plugin and is no longer available in "
+            "Versatile Thermostat core."
+        )
+
     @overrides
     async def async_turn_off(self) -> None:
         """Turn off the climate entity."""
-        self._last_hvac_mode = self.requested_state.hvac_mode
+        if (
+            self.requested_state
+            and self.requested_state.hvac_mode
+            and self.requested_state.hvac_mode != VThermHvacMode_OFF
+        ):
+            self._last_hvac_mode = self.requested_state.hvac_mode
         await self.async_set_hvac_mode(VThermHvacMode_OFF)
 
     @overrides
     async def async_turn_on(self) -> None:
         """Turn on the climate entity. If multiple modes are available, choose the most appropriate one."""
-        if self._last_hvac_mode:
+        if self._last_hvac_mode and self._last_hvac_mode != VThermHvacMode_OFF:
             await self.async_set_hvac_mode(self._last_hvac_mode)
         elif self._ac_mode:
             await self.async_set_hvac_mode(VThermHvacMode_COOL)

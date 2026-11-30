@@ -18,17 +18,18 @@ from .base_thermostat import ConfigData
 from .thermostat_climate import ThermostatOverClimate
 from .thermostat_prop import ThermostatProp
 from .cycle_scheduler import CycleScheduler
+from .valve_command import ValveCommandMixin
 
 from .const import *  # pylint: disable=wildcard-import, unused-wildcard-import
 from .commons import write_event_log
-from .vtherm_hvac_mode import VThermHvacMode, VThermHvacMode_OFF, VThermHvacMode_SLEEP
+from .vtherm_hvac_mode import VThermHvacMode, VThermHvacMode_COOL, VThermHvacMode_HEAT, VThermHvacMode_OFF, VThermHvacMode_SLEEP
 
 # from .vtherm_central_api import VersatileThermostatAPI
 
 _LOGGER = get_vtherm_logger(__name__)
 
 
-class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOverClimate):
+class ThermostatOverClimateValve(ValveCommandMixin, ThermostatProp[UnderlyingClimate], ThermostatOverClimate):
     """This class represent a VTherm over a climate with a direct valve regulation"""
 
     _entity_component_unrecorded_attributes = ThermostatOverClimate._entity_component_unrecorded_attributes.union(  # pylint: disable=protected-access
@@ -146,12 +147,14 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
     async def async_startup(self, central_configuration):
         """Startup the Entity. Listen to the underlying state changes"""
         await super().async_startup(central_configuration)
+        if self._is_removed:
+            return
 
         # Register the valve listener
         for under in self._underlyings_valve_regulation:
             _LOGGER.debug("%s - starting underlying valve regulation %s", self, under)
             try:
-                under.startup()
+                await under.async_startup()
                 _LOGGER.debug("%s - underlying valve regulation %s started successfully", self, under)
             except Exception as ex:  # pylint: disable=broad-except
                 _LOGGER.error("%s - Error starting underlying valve regulation %s: %s", self, under, ex)
@@ -190,6 +193,7 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
                         "last_sent_opening_value": under.last_sent_opening_value,
                         "min_opening_degree": under._min_opening_degree,  # pylint: disable=protected-access
                         "max_opening_degree": under._max_opening_degree,  # pylint: disable=protected-access
+                        **under.bootstrap_diagnostics,
                     }
                 }
             )
@@ -256,38 +260,14 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
         super().recalculate(force)
 
         if self.is_sleeping:
-            new_valve_percent = 100
+            on_percent = 1.0
         else:
             on_percent = self.safe_on_percent
             if on_percent is None:
                 # Temperature not yet available; preserve the current valve position.
                 return
-            new_valve_percent = round(max(0, min(on_percent, 1)) * 100)
 
-            # Issue 533 - don't filter with dtemp if valve should be close. Else it will never close
-            if new_valve_percent < self._auto_regulation_dpercent:
-                new_valve_percent = 0
-
-            dpercent = new_valve_percent - self._valve_open_percent if self._valve_open_percent is not None else 0
-            if self._last_calculation_timestamp is not None and new_valve_percent > 0 and -1 * self._auto_regulation_dpercent <= dpercent < self._auto_regulation_dpercent:
-                _LOGGER.debug(
-                    "%s - do not calculate TPI because regulation_dpercent (%.1f) is not exceeded",
-                    self,
-                    dpercent,
-                )
-
-                return
-
-        if (
-            self._last_calculation_timestamp is not None
-            and self._valve_open_percent == new_valve_percent
-        ):
-            _LOGGER.debug("%s - no change in valve_open_percent.", self)
-            return
-
-        self._valve_open_percent = new_valve_percent
-
-        self._last_calculation_timestamp = now
+        self.apply_valve_command_percent(on_percent, force=True)
 
     def do_recalculate_later(self):
         """A utility function to set the valve open percent later on all underlyings"""
@@ -304,7 +284,7 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
 
         self._cancel_recalculate_later = async_call_later(self._hass, delay=20, action=callback_recalculate)
 
-    async def _send_regulated_temperature(self, force=False):
+    async def _send_regulated_temperature(self, force=False, _command_cause: str | None = None):
         """Sends the regulated temperature to all underlying"""
         # if self.vtherm_hvac_mode == VThermHvacMode_OFF and not self._is_sleeping:
         #    _LOGGER.debug("%s - don't send regulated temperature cause VTherm is off ", self)
@@ -324,11 +304,14 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
         # Don't send temperature if hvac_mode is off
         if self.vtherm_hvac_mode != VThermHvacMode_OFF:
             for under in self._underlyings:
+                if _command_cause == COMMAND_CAUSE_UNDERLYING_TRACKING and under.underlying_target_temperature == self.target_temperature:
+                    continue
                 if self.target_temperature != under.last_sent_temperature:
                     await under.set_temperature(
                         self.target_temperature,
                         self._attr_max_temp,
                         self._attr_min_temp,
+                        command_cause=_command_cause,
                     )
 
             self._last_regulation_change = self.now
@@ -407,6 +390,8 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
     @property
     def is_device_active(self) -> bool:
         """Returns true if one underlying is active"""
+        if self.is_sleeping:
+            return False
         if ThermostatOverClimate.is_device_active.fget(self) is not True:
             return False
         for under in self._underlyings_valve_regulation:
@@ -430,6 +415,13 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
     def is_sleeping(self) -> bool:
         """True if the thermostat is in sleep mode"""
         return self.vtherm_hvac_mode == VThermHvacMode_SLEEP
+
+    @overrides
+    def get_underlying_hvac_mode(self, hvac_mode: VThermHvacMode) -> VThermHvacMode:
+        """Keep the TRV active while the VTherm is sleeping."""
+        if hvac_mode == VThermHvacMode_SLEEP:
+            return VThermHvacMode_COOL if self.ac_mode else VThermHvacMode_HEAT
+        return hvac_mode
 
     @overrides
     async def service_set_auto_regulation_mode(self, auto_regulation_mode: str):
@@ -458,10 +450,10 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
         return "over_climate_valve"
 
     @overrides
-    async def async_set_hvac_mode(self, hvac_mode: VThermHvacMode, ignore_lock: bool = False):
+    async def async_set_hvac_mode(self, hvac_mode: VThermHvacMode, ignore_lock: bool = False, *, _external_command: bool = True):
         """Disable HVAC mode change during recalibration"""
         if not self._recalibrate_lock.locked() or ignore_lock:
-            await super().async_set_hvac_mode(hvac_mode)
+            await super().async_set_hvac_mode(hvac_mode, _external_command=_external_command)
 
     @overrides
     async def underlying_changed(  # pylint: disable=too-many-arguments
@@ -510,6 +502,10 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
             return {"message": "thermostat locked"}
 
         write_event_log(_LOGGER, self, f"Calling SERVICE_RECALIBRATE_VALVES delay_seconds={delay_seconds}")
+
+        if self.is_inhibited:
+            # Issue #2087 - the command gate drops every valve command of the recalibration
+            _LOGGER.warning("%s - The VTherm is inhibited: the recalibration commands will be dropped", self)
 
         # Validate underlyings synchronously before launching background task
         if not self._underlyings_valve_regulation:
@@ -565,13 +561,15 @@ class ThermostatOverClimateValve(ThermostatProp[UnderlyingClimate], ThermostatOv
             _LOGGER.warning("Recalibration request refused: already running for %s", self.entity_id)
             return {"message": "recalibrage en cours"}
 
+        self._on_external_command_received()
+
         # Define the background coroutine
         async def _recalibrate_task():
             async with self._recalibrate_lock:
                 try:
                     # Turn off vtherm
                     _LOGGER.info("%s - Recalibration - Stopping VTherm and turn on underlying climates and waiting for %s seconds", self, delay_seconds)
-                    await self.async_set_hvac_mode(VThermHvacMode_OFF, ignore_lock=True)
+                    await self.async_set_hvac_mode(VThermHvacMode_OFF, ignore_lock=True, _external_command=False)
                     await asyncio.sleep(5)
 
                     # Turn on the underlying climate

@@ -28,4 +28,38 @@ Poté klikněte na možnost "Podkladové entity" z menu a uvidíte tuto konfigur
 
 Aktuálně dostupný algoritmus je TPI. Viz [algoritmus](#algorithm).
 
+### Řízení otevření ventilu
+
+`over_valve` může upravit povel otevření TPI podle fyzických limitů každého
+ventilu. `opening_threshold_degree` se vyhodnocuje podle surového procenta
+TPI. Je-li tato hodnota pod prahem, cílová hodnota je
+`100 - max_closing_degree`. Poté se použije minimální stupeň otevření a
+následně maximální stupeň otevření. `opening_threshold_degree` a
+`max_closing_degree` platí pro celý termostat. Při výchozím nastavení zůstává
+odeslaný povel stejný jako surové procento TPI.
+
+Fyzický povel nikdy neklesne pod `100 - max_closing_degree`, ani když surový
+požadavek TPI dosáhne `opening_threshold_degree`, a při růstu požadavku je
+neklesající. Požadavek na vytápění se určuje z kladného surového procenta TPI
+na prahu nebo nad ním; pozorovaný ventil je aktivní pouze nad svým účinným
+fyzickým minimem, omezeným také minimem entity. Při spuštění nebo opětovném
+načtení se ventil bez požadavku vrátí na toto minimum.
+
+`min_opening_degrees` a `max_opening_degrees` jsou seznamy CSV v pořadí
+podkladových ventilů. Neúplné seznamy jsou povoleny: chybějící hodnoty použijí
+výchozí nastavení. Seznamy s více hodnotami než nakonfigurovaných ventilů jsou
+odmítnuty.
+
 Je možné vybrat `thermostat_over_valve` pro ovládání klimatizace zaškrtnutím políčka "AC režim". V tomto případě bude viditelný pouze chladicí režim.
+
+### Režim spánku
+
+> [!NOTE]
+> Režim spánku (`sleep` / `Zzz`) vyžaduje kartu kompatibilní s Versatile Thermostat, například [Versatile Thermostat UI Card](additions.md#karta-versatile-thermostat-ui). Výchozí karta termostatu (climate) Home Assistant není podporována: `sleep` sice uvádí v `hvac_modes`, ale nelze jej vybrat (`climate.set_hvac_mode` zamítá `sleep`, který není standardním `HVACMode` HA). Pro přepnutí do režimu spánku použijte tlačítko `Zzz` na kartě VTherm UI Card nebo zavolejte akci `versatile_thermostat.set_hvac_mode_sleep`.
+
+`over_valve` podporuje režim spánku. Výběr `sleep` nebo volání akce
+`versatile_thermostat.set_hvac_mode_sleep` zobrazí VTherm jako vypnutý a zároveň
+odešle požadavek na otevření 100 % do každého podkladového ventilu. Běžný převod
+řízení otevření se zachová: `max_opening_degrees` a limity entity `number` tak
+stále mohou omezit fyzické otevření. Režim spánku nevyžaduje vytápění z
+centrálního kotle; tento stav označuje atribut `is_sleeping`.
