@@ -33,7 +33,7 @@ pipeline {
     options {
         disableConcurrentBuilds()
         timestamps()
-        timeout(time: 10, unit: 'MINUTES')
+        timeout(time: 40, unit: 'MINUTES')  // includes the full test suite (release gate)
     }
 
     stages {
@@ -85,6 +85,16 @@ pipeline {
                                 exit 1
                             fi
                         fi
+                        # Release gate: the merged code must pass the full test suite before
+                        # anything is pushed or released (v11.0.1 shipped with 2 failing tests,
+                        # 2026-11-30). A red suite fails the job (set -e): nothing is pushed or tagged.
+                        echo "=== Release gate: full test suite on the merged code ==="
+                        /usr/local/bin/python3.14 -m venv .venv
+                        .venv/bin/pip install -q --upgrade pip
+                        .venv/bin/pip install -q -r requirements_test.txt
+                        .venv/bin/python3.14 -m pytest tests/ -p no:cacheprovider -q --tb=short
+                        echo "=== Test gate green ==="
+
                         AFTER=$(git rev-parse HEAD)
                         git push https://x-access-token:${GH_TOKEN}@github.com/d96moe/versatile_thermostat.git native-preset-mode
                         echo "=== Sync done: native-preset-mode is now at ==="
@@ -150,7 +160,7 @@ pipeline {
 
     post {
         failure {
-            echo 'Sync failed — merge conflict between upstream and native-preset-mode, or the release step errored. Manual intervention needed.'
+            echo 'Sync failed — merge conflict, failing tests (release gate: nothing pushed or released), or the release step errored. Manual intervention needed.'
         }
     }
 }
