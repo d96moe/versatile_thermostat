@@ -139,6 +139,8 @@ def _make_manager(hass, level=AUTO_START_STOP_LEVEL_MEDIUM) -> FeatureAutoStartS
 async def test_inert_manager_does_not_refresh_or_publish(hass: HomeAssistant):
     """An inert core manager keeps its state and does not update the thermostat."""
     manager = _make_manager(hass)
+    # Fork: post_init leaves enable False; the AutoStartStopEnable switch pushes it.
+    manager._is_auto_start_stop_enabled = True
     manager._is_auto_stop_detected = True
     manager._auto_start_stop_algo._accumulated_error = 7.5
     manager._auto_start_stop_algo.should_be_turned_off = MagicMock(return_value=False)

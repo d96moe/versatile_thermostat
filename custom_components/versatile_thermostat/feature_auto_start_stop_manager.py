@@ -44,6 +44,9 @@ class FeatureAutoStartStopManager(BaseFeatureManager):
         self._auto_start_stop_algo: AutoStartStopDetectionAlgorithm | None = None
         self._is_configured: bool = False
         self._is_auto_start_stop_enabled: bool = False
+        # True once the AutoStartStopEnable switch has pushed its (restored) value.
+        # restore_state must not overwrite that newer value with the persisted one.
+        self._is_enable_set_by_switch: bool = False
         self._is_auto_stop_detected: bool = False
         self._is_inert: bool = False
         self._stop_mode: str = AUTO_START_STOP_STOP_MODE_OFF
@@ -101,7 +104,9 @@ class FeatureAutoStartStopManager(BaseFeatureManager):
 
         if self._is_inert:
             _LOGGER.debug("%s - auto start/stop core manager is inert", self)
-            return self._is_auto_stop_detected
+            # Same notion as is_auto_stop_detected (detected AND enabled), so
+            # refresh_and_update_if_changed never sees a change while inert.
+            return self.is_auto_stop_detected
 
         if not self._is_configured or not self._is_auto_start_stop_enabled:
             _LOGGER.debug("%s - auto start/stop is disabled (or not configured)", self)
@@ -182,6 +187,7 @@ class FeatureAutoStartStopManager(BaseFeatureManager):
 
     async def set_auto_start_stop_enable(self, is_enabled: bool):
         """Enable/Disable the auto-start/stop feature"""
+        self._is_enable_set_by_switch = True
         if self._is_auto_start_stop_enabled != is_enabled:
             self._is_auto_start_stop_enabled = is_enabled
 
@@ -256,8 +262,12 @@ class FeatureAutoStartStopManager(BaseFeatureManager):
         # Without this, post_init leaves _is_auto_start_stop_enabled=False, so a
         # correctly auto-stopped VTherm (enabled + detected) would briefly turn the
         # underlying ON before the switch entity confirms the enabled state.
+        # The switch may already have pushed its value (it can be added before the
+        # climate restores). That value is newer: after a reload from an inert phase
+        # the persisted attribute is stale False, and overwriting the switch silently
+        # disabled auto-start/stop while the switch showed ON.
         auto_start_stop_enable = manager_attr.get("auto_start_stop_enable")
-        if auto_start_stop_enable is not None:
+        if auto_start_stop_enable is not None and not self._is_enable_set_by_switch:
             self._is_auto_start_stop_enabled = bool(auto_start_stop_enable)
 
         # Restore algorithm intermediate state
