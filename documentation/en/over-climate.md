@@ -124,11 +124,11 @@ The specific functions that require configuration for this type of VTherm are:
 ## Follow Underlying Temperature Changes
 
 Some users want to continue using their equipment as before (without _VTherm_). For example, you might want to use the remote control of your _PAC_ or turn the knob on your _TRV_.
-If you are in this case, an entity has been added to the _VTherm_ device called `Follow underlying temp changes`:
+If you are in this case, an entity has been added to the _VTherm_ device called `Follow underlying temp changes`. It appears as the configuration switch `switch.<name>_follow_underlying_temp_change`:
 
 ![Track temperature changes](images/entity-follow-under-temp-change.png)
 
-When this entity is 'On', HVAC mode changes continue to be followed as before. Setpoint tracking is active from startup, even if _VTherm_ has not yet sent an order to the TRV. A newly observed setpoint is retained as a candidate and applied if it remains stable for five seconds; each distinct new value restarts the wait. Duplicates do not extend it. If _VTherm_ has already sent a setpoint, equal or nearby values are ambiguous and are not adopted automatically. Without a sent-setpoint reference, an old distinct echo can be mistaken for a manual action.
+When this entity is 'On', HVAC mode changes are followed when _VTherm_ offers the new mode. Setpoint tracking is active from startup, even if _VTherm_ has not yet sent an order to the TRV. A newly observed setpoint is retained as a candidate and applied if it remains stable for five seconds; each distinct new value restarts the wait. Duplicates do not extend it. If _VTherm_ has already sent a setpoint, equal or nearby values are ambiguous and are not adopted automatically. Without a sent-setpoint reference, an old distinct echo can be mistaken for a manual action.
 
 Be careful: your equipment is controlled in two ways, by _VTherm_ and directly by you, so commands may conflict. An admissible TRV action is handled like a manual change of the target temperature: _VTherm_ switches to a manual setpoint (`NONE`) and, if a [manual override duration](feature-timed-preset.md#manual-override-with-automatic-revert) is configured, starts a manual override that reverts to the previous preset at its end. Without a manual override duration, it cancels a running timed preset without restoring its previous request. Window and protection priorities remain unchanged. While OFF, the request is saved without turning the thermostat on or clearing a forced OFF.
 

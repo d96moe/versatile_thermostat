@@ -6,7 +6,6 @@ For valves: passthrough mode that calls set_valve_open_percent() directly
 without temporal scheduling.
 """
 
-import inspect
 import logging
 import time
 from vtherm_api.command_receipt import (
@@ -31,6 +30,7 @@ from .cycle_tick_logic import (
     compute_target_state,
     evaluate_need_on,
     evaluate_need_off,
+    is_duration_sufficient,
     keep_on_duration_when_postponed,
     compute_e_eff,
 )
@@ -77,16 +77,27 @@ def calculate_cycle_times(
     on_time_sec = on_percent * cycle_sec
     forced_by_timing = False
 
-    if on_time_sec > 0 and on_time_sec < min_on:
+    if on_time_sec > 0 and not is_duration_sufficient(on_time_sec, min_on):
         on_time_sec = 0
         forced_by_timing = True
 
+    # When the predicate accepts a duration that is nominally the minimum, publish
+    # the minimum itself: integer truncation would otherwise drop one second below
+    # the bound that was just accepted, and the executed duration would differ from
+    # the published one.
+    if 0 < on_time_sec < min_on and is_duration_sufficient(on_time_sec, min_on):
+        on_time_sec = float(min_on)
+
     off_time_sec = cycle_sec - on_time_sec
 
-    if on_time_sec < cycle_sec and off_time_sec < min_off:
+    # Same predicate on the OFF bound, so planning and execution cannot diverge.
+    if on_time_sec < cycle_sec and not is_duration_sufficient(off_time_sec, min_off):
         on_time_sec = cycle_sec
         off_time_sec = 0
         forced_by_timing = True
+
+    if 0 < off_time_sec < min_off and is_duration_sufficient(off_time_sec, min_off):
+        off_time_sec = float(min_off)
 
     return int(on_time_sec), int(off_time_sec), forced_by_timing
 
@@ -749,7 +760,7 @@ class CycleScheduler:
                                 return False
                             under._should_be_on = True
                     elif action == 'skip' and new_on_t is not None:
-                        if under_dt < self.min_deactivation_delay and state_duration > self.min_activation_delay:
+                        if under_dt < self.min_deactivation_delay and is_duration_sufficient(state_duration, self.min_activation_delay):
                             # Only the minimal deactivation delay holds this ON phase back:
                             # start it later, but do not shorten it.
                             state.off_t, pen_delta = keep_on_duration_when_postponed(
@@ -984,11 +995,7 @@ class CycleScheduler:
         notification can reach a manager late: the managers are awaited one after the other.
         """
         # Cheap exit without any external manager (the common case)
-        if not getattr(self._thermostat, "_external_managers", True):
-            return
-        hook = getattr(self._thermostat, "async_on_underlying_power", None)
-        # Test doubles of the thermostat may not implement the hook
-        if hook is None or not inspect.iscoroutinefunction(hook):
+        if not self._thermostat.external_manager:
             return
         if getattr(self._thermostat, "is_inhibited", False) is True:
             # The inhibition command gate drops every underlying command: nothing is applied
@@ -1024,7 +1031,7 @@ class CycleScheduler:
                 cycle_start_monotonic=self._cycle_start_monotonic,
                 monotonic=time.monotonic(),
             )
-            await hook(command)
+            await self._thermostat.external_manager.async_on_underlying_power(command)
 
     async def _fire_command_receipt(
         self,

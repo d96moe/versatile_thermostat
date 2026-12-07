@@ -8,6 +8,7 @@
 >    - Odstraněno: akce `auto_tpi_calibrate_capacity` a pole `allow_kint_boost_on_stagnation` / `allow_kext_compensation_on_overshoot` služby `set_auto_tpi_mode`. Upravte automatizace, které je používají.
 >    - Koeficienty naučené dříve mohou být chybné (Kint často výrazně příliš nízký): oprava vyzve ke spuštění nové učební relace.
 > 2. **Prahy TPI**: vysoký a nízký práh fungují jako hystereze pouze na teplotě a dále nezávisí na sklonu teploty.
+> 3. **Zastaralé funkce v konfiguraci**: automatické spouštění/zastavení a detekce poruch vytápění jsou zastaralé a nahrazují je pluginy [`vtherm_auto_start_stop`](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_auto_start_stop) a [`vtherm_heating_failure_detection`](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_heating_failure_detection). Konfigurační formuláře a položky nabídky na to upozorňují a odkazují na katalog pluginů. Konfigurace v jádru funguje dál beze změny. Přepínač `Follow underlying temp change` u termostatů `over_climate` je popsán také ve formuláři „Připojené entity“ a v [dokumentaci](over-climate.md#sledování-změn-podkladové-teploty).
 
 ## Verze 9.3 (stabilní)
 > 1. **Detekce zaseknutého ventilu**: významné vylepšení detekce poruch vytápění. Při anomálii u _VTherm_ typu `over_climate_valve` termostat diagnostikuje, zda je příčinou zaseknutý TRV ventil (zaseknutý otevřený/zavřený), a pošle `root_cause` v události. Více informací [zde](documentation/cs/feature-heating-failure-detection.md),
@@ -17,6 +18,7 @@
 > 5. **Přesnější řízení výkonu**: práh aktivace kotle (`power_activation_threshold`) nově přijímá desetinné hodnoty (0.1, 0.5, ...), což umožňuje jemnější řízení spotřeby. Více informací [zde](documentation/cs/feature-power.md),
 > 6. **Zlepšení dostupnosti senzorů**: lepší určování dostupnosti teplotních senzorů přes metadata `last_updated` v Home Assistant.
 > 7. **Háky pro podřízená zařízení (pluginy)**: správci funkcí z pluginů nyní mohou sledovat příkazy odeslané podřízeným zařízením (změna režimu HVAC, příkazy ventilu, výkon požadovaný a použitý plánovačem cyklů) pomocí volitelných háků `vtherm_api` 0.9.0. Ve VTherm není nic k nastavení. Další informace [zde](https://github.com/jmcollin78/versatile_thermostat/issues/2181).
+> 8. **Pluginy mohou měnit některé příkazy**: s `vtherm_api` 0.10.0 mohou správci funkcí z pluginů změnit stupeň otevření zapisovaný do ventilu (nebo ventil zapsat sami), a upravit kalibrační offset. Ve VTherm není nic k nastavení.
 
 ## Verze 9.2
 > 1. Nový způsob řízení cyklů topení/zastavení pro VTherm `over_switch`. Současný algoritmus má časový drift a první cykly nejsou optimální. To narušuje TPI a zejména auto-TPI. Nový `Cycle Scheduler` řeší tyto potíže. Tato změna je pro vás zcela transparentní,
