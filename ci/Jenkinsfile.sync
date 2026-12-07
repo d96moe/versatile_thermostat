@@ -24,7 +24,7 @@
 // =============================================================================
 
 pipeline {
-    agent { label 'built-in' }
+    agent { label 'untrusted' }
 
     triggers {
         cron('0 3 * * 1')  // Weekly Monday 03:00
@@ -39,7 +39,7 @@ pipeline {
     stages {
         stage('Sync upstream → fork native-preset-mode') {
             steps {
-                withCredentials([string(credentialsId: 'github-token', variable: 'GH_TOKEN')]) {
+                withCredentials([string(credentialsId: 'gh-vt-fork', variable: 'GH_TOKEN')]) {
                     sh '''
                         set -e
                         rm -rf repo

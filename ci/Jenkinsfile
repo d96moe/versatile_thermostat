@@ -1,10 +1,10 @@
 // =============================================================================
 // Jenkinsfile — versatile_thermostat fork (d96moe)
-// Runs the full pytest suite directly in a Python venv on the Jenkins agent.
+// Runs the full pytest suite in a clean python:3.14-slim container (needs Docker on the agent).
 // =============================================================================
 
 pipeline {
-    agent { label 'built-in' }
+    agent { label 'untrusted' }
 
     parameters {
         string(name: 'BRANCH', defaultValue: 'native-preset-mode', description: 'Branch to test')
@@ -31,17 +31,15 @@ pipeline {
                 // pytest_homeassistant_custom_component plugin from an earlier build
                 // crashed pytest at startup against HA 2026.11.0 (#42) — and the
                 // stale test-results.xml from a previous run still showed 1057 passed.
-                sh """
+                sh '''
                     rm -f test-results.xml
-                    /usr/local/bin/python3.14 -m venv --clear .venv
-                    .venv/bin/pip install --upgrade pip
-                    .venv/bin/pip install -r requirements_test.txt
-                    .venv/bin/python3.14 -m pytest tests/ \
-                        -p no:cacheprovider \
-                        --tb=short \
-                        -q \
-                        --junitxml=test-results.xml
-                """
+                    docker run --rm -v "$WORKSPACE":/src -w /src --user "$(id -u):$(id -g)" -e HOME=/tmp python:3.14-slim bash -ec "
+                        python -m venv /tmp/venv
+                        /tmp/venv/bin/pip install -q --upgrade pip
+                        /tmp/venv/bin/pip install -q -r requirements_test.txt
+                        /tmp/venv/bin/python -m pytest tests/ -p no:cacheprovider --tb=short -q --junitxml=test-results.xml
+                    "
+                '''
             }
         }
     }
