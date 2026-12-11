@@ -318,3 +318,96 @@ async def test_normal_preset_mode_unaffected(
         # VT's own temperature-based presets must still be there
         assert VThermPreset.ECO in entity.preset_modes
         assert VThermPreset.COMFORT in entity.preset_modes
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Temperature range + startup coverage (added with the v12 upstream merge, 2026-12-11)
+# _apply_native_temp_range mirrors the underlying's min_temp/max_temp, e.g. a
+# frost preset that limits the heat pump to 8-15 °C.
+# ─────────────────────────────────────────────────────────────────────────────
+
+PRESET_FROST_8_15 = "heat_8_15"
+NATIVE_PRESETS = [PRESET_COMFORT, PRESET_ECO, PRESET_FROST_8_15]
+
+
+async def _native_entity(hass: HomeAssistant, unique_id: str, initial_attrs: dict):
+    """Create a native_preset_mode VTherm whose underlying already has initial_attrs."""
+    await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {})
+    hass.states.async_set("climate.mock_climate", "heat", {"preset_modes": NATIVE_PRESETS} | initial_attrs)
+    await hass.async_block_till_done()
+    entry = MockConfigEntry(domain=DOMAIN, title="TheOverClimateMockName", unique_id=unique_id, data=NATIVE_PRESET_CLIMATE_CONFIG)
+    entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname")
+    await wait_for_local_condition(lambda: entity.is_ready is True)
+    return entity
+
+
+async def _underlying(hass: HomeAssistant, preset: str, min_temp: float, max_temp: float):
+    hass.states.async_set(
+        "climate.mock_climate",
+        "heat",
+        {"preset_modes": NATIVE_PRESETS, "preset_mode": preset, "min_temp": min_temp, "max_temp": max_temp},
+    )
+    await hass.async_block_till_done()
+
+
+async def test_native_preset_mode_mirrors_temp_range_with_preset(
+    hass: HomeAssistant, skip_hass_states_is_state, skip_send_event
+):
+    """A preset change on the underlying (e.g. remote control) brings its min/max range along."""
+    now = datetime.now(tz=get_tz(hass))
+    with patch("custom_components.versatile_thermostat.const.NowClass.get_now", return_value=now):
+        entity = await _native_entity(hass, "uniqueId_native_range1", {"preset_mode": PRESET_COMFORT, "min_temp": 16, "max_temp": 30})
+
+        await _underlying(hass, PRESET_FROST_8_15, 8, 15)
+        assert entity.preset_mode == PRESET_FROST_8_15
+        assert (entity.min_temp, entity.max_temp) == (8, 15)
+
+        await _underlying(hass, PRESET_COMFORT, 16, 30)
+        assert entity.preset_mode == PRESET_COMFORT
+        assert (entity.min_temp, entity.max_temp) == (16, 30)
+
+
+async def test_native_preset_mode_range_follows_later_minmax_update(
+    hass: HomeAssistant, skip_hass_states_is_state, skip_send_event
+):
+    """The device may publish the new preset first and the new range in a later state
+    update. VTherm's range must still end up matching the underlying."""
+    now = datetime.now(tz=get_tz(hass))
+    with patch("custom_components.versatile_thermostat.const.NowClass.get_now", return_value=now):
+        entity = await _native_entity(hass, "uniqueId_native_range2", {"preset_mode": PRESET_COMFORT, "min_temp": 16, "max_temp": 30})
+
+        await _underlying(hass, PRESET_FROST_8_15, 16, 30)   # preset first, old range
+        await _underlying(hass, PRESET_FROST_8_15, 8, 15)    # range a moment later
+        assert entity.preset_mode == PRESET_FROST_8_15
+        assert (entity.min_temp, entity.max_temp) == (8, 15)
+
+
+async def test_native_preset_mode_reflects_underlying_preset_at_startup(
+    hass: HomeAssistant, skip_hass_states_is_state, skip_send_event
+):
+    """After a (re)start VTherm must show the preset and range the underlying is already
+    in, without waiting for the underlying to change."""
+    now = datetime.now(tz=get_tz(hass))
+    with patch("custom_components.versatile_thermostat.const.NowClass.get_now", return_value=now):
+        entity = await _native_entity(hass, "uniqueId_native_start", {"preset_mode": PRESET_FROST_8_15, "min_temp": 8, "max_temp": 15})
+
+        assert entity.preset_mode == PRESET_FROST_8_15
+        assert (entity.min_temp, entity.max_temp) == (8, 15)
+
+
+async def test_native_preset_mode_set_preset_then_device_confirms_range(
+    hass: HomeAssistant, skip_hass_states_is_state, skip_send_event
+):
+    """Selecting a preset in VTherm forwards it; when the device then confirms it with
+    its new range, VTherm takes over that range."""
+    now = datetime.now(tz=get_tz(hass))
+    with patch("custom_components.versatile_thermostat.const.NowClass.get_now", return_value=now):
+        entity = await _native_entity(hass, "uniqueId_native_range3", {"preset_mode": PRESET_COMFORT, "min_temp": 16, "max_temp": 30})
+
+        with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock):
+            await entity.async_set_preset_mode(PRESET_FROST_8_15)
+            await hass.async_block_till_done()
+        assert entity.preset_mode == PRESET_FROST_8_15
+
+        await _underlying(hass, PRESET_FROST_8_15, 8, 15)   # device confirms + new range
+        assert (entity.min_temp, entity.max_temp) == (8, 15)
