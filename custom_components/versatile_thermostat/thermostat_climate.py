@@ -893,7 +893,10 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
             if new_preset and new_preset != self._native_current_preset:
                 _LOGGER.info("%s - native_preset_mode: underlying preset changed to %s, mirroring", self, new_preset)
                 self._native_current_preset = new_preset
-                self._apply_native_temp_range()
+                changes = True
+            # The range is checked on every update, not only on a preset change: a device
+            # may publish the new preset first and its new min/max in a later update.
+            if self._apply_native_temp_range():
                 changes = True
 
         await end_climate_changed(changes)
@@ -1302,25 +1305,25 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
             return []
         return super().preset_modes
 
-    def _apply_native_temp_range(self) -> None:
+    def _apply_native_temp_range(self) -> bool:
         """Mirror min_temp/max_temp from the underlying climate into VT's own range.
 
         In native_preset_mode VT defers all preset and range control to the underlying
         climate, so VT's slider should always reflect what the AC will actually accept.
-        Only writes state when the values genuinely change to avoid redundant HA updates.
+        Returns True only when the range actually changed (no redundant HA state writes).
         """
         under = self.underlying_entity(0) if self._underlyings else None
         if not under:
-            return
+            return False
         state = self._hass.states.get(under.entity_id)
         if not state or not state.attributes:
-            return
+            return False
         new_min = state.attributes.get("min_temp")
         new_max = state.attributes.get("max_temp")
         if new_min is None or new_max is None:
-            return
+            return False
         if new_min == self._native_last_under_min and new_max == self._native_last_under_max:
-            return
+            return False
         self._native_last_under_min = new_min
         self._native_last_under_max = new_max
         self._attr_min_temp = new_min
@@ -1329,6 +1332,7 @@ class ThermostatOverClimate(BaseThermostat[UnderlyingClimate]):
             "%s - native_preset_mode: temp range updated to [%.1f, %.1f]",
             self, new_min, new_max,
         )
+        return True
 
     @overrides
     async def async_set_preset_mode(self, preset_mode: str):
