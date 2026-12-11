@@ -330,14 +330,21 @@ PRESET_FROST_8_15 = "heat_8_15"
 NATIVE_PRESETS = [PRESET_COMFORT, PRESET_ECO, PRESET_FROST_8_15]
 
 
-async def _native_entity(hass: HomeAssistant, unique_id: str, initial_attrs: dict):
-    """Create a native_preset_mode VTherm whose underlying already has initial_attrs."""
+async def _native_entity(hass: HomeAssistant, unique_id: str, initial_attrs: dict, reapply: bool = True):
+    """Create a native_preset_mode VTherm whose underlying already has initial_attrs.
+
+    The mock climate rewrites its own state (dropping these attributes) when VTherm
+    commands it during startup, so by default the attributes are set again once VTherm
+    is ready. reapply=False checks what VTherm picked up at startup only."""
     await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {})
     hass.states.async_set("climate.mock_climate", "heat", {"preset_modes": NATIVE_PRESETS} | initial_attrs)
     await hass.async_block_till_done()
     entry = MockConfigEntry(domain=DOMAIN, title="TheOverClimateMockName", unique_id=unique_id, data=NATIVE_PRESET_CLIMATE_CONFIG)
     entity = await create_thermostat(hass, entry, "climate.theoverclimatemockname")
     await wait_for_local_condition(lambda: entity.is_ready is True)
+    if reapply:
+        hass.states.async_set("climate.mock_climate", "heat", {"preset_modes": NATIVE_PRESETS} | initial_attrs)
+        await hass.async_block_till_done()
     return entity
 
 
@@ -389,7 +396,9 @@ async def test_native_preset_mode_reflects_underlying_preset_at_startup(
     in, without waiting for the underlying to change."""
     now = datetime.now(tz=get_tz(hass))
     with patch("custom_components.versatile_thermostat.const.NowClass.get_now", return_value=now):
-        entity = await _native_entity(hass, "uniqueId_native_start", {"preset_mode": PRESET_FROST_8_15, "min_temp": 8, "max_temp": 15})
+        entity = await _native_entity(
+            hass, "uniqueId_native_start", {"preset_mode": PRESET_FROST_8_15, "min_temp": 8, "max_temp": 15}, reapply=False
+        )
 
         assert entity.preset_mode == PRESET_FROST_8_15
         assert (entity.min_temp, entity.max_temp) == (8, 15)
