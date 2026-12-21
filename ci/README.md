@@ -13,8 +13,8 @@ upstream's and is deliberately left untouched for the same reason.
 
 ## Sync job: merge and versioning
 
-- **Stable releases only (since 2026-12-21).** The job merges upstream's newest `vX.Y.Z`
-  tag, never `upstream/main` and never alpha/beta tags: in 2026-12 upstream main carried
+- **Stable releases only (since 2026-12-21).** The job merges upstream's newest `X.Y.Z`
+  tag (upstream tags have no `v`), never `upstream/main` and never alpha/beta tags: in 2026-12 upstream main carried
   13.0.0-alpha/beta (core auto-start/stop, heating failure detection and auto-fan moved to
   plugins) and the fork must not release pre-release code. Upstream tags are read with
   `git ls-remote` because the fork's own release tags use the same `v*` namespace.

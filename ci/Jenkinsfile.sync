@@ -3,7 +3,7 @@
 // native-preset-mode (this fork's active branch, carries the native_preset_mode
 // patch on top of upstream). Runs weekly (Monday 03:00).
 //
-// Follows upstream's latest STABLE release tag (vX.Y.Z, no alpha/beta), not upstream
+// Follows upstream's latest STABLE release tag (X.Y.Z, upstream tags have no 'v'; no alpha/beta), not upstream
 // main: main carried 13.0.0-alpha/beta in 2026-12 (core auto-start/stop removed), and
 // the fork must not ship pre-release code. The tag list is read from upstream with
 // ls-remote because this fork's own release tags share the same v* namespace.
@@ -54,8 +54,8 @@ pipeline {
                         git config user.name "Jenkins CI"
                         git remote add upstream https://github.com/jmcollin78/versatile_thermostat.git
                         git fetch upstream
-                        STABLE=$(git ls-remote --tags --refs upstream 'v*' | awk '{print $2}' | sed 's#refs/tags/##' \\
-                            | grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -V | tail -1)
+                        STABLE=$(git ls-remote --tags --refs upstream | awk '{print $2}' | sed 's#refs/tags/##' \\
+                            | grep -E '^v?[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -V | tail -1)
                         [ -n "$STABLE" ] || { echo 'no stable upstream release tag found'; exit 1; }
                         git fetch -q upstream "refs/tags/${STABLE}:refs/upstream-stable/${STABLE}"
                         echo "=== upstream latest stable release: $STABLE ==="
