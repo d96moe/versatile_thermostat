@@ -8,11 +8,16 @@ upstream's and is deliberately left untouched for the same reason.
 
 | Job | File | What it does |
 |---|---|---|
-| `versatile-thermostat-sync` | `ci/Jenkinsfile.sync` | Weekly (Monday 03:00): merges `upstream/main` into `native-preset-mode`, pushes, and if the branch has moved past the latest `v*` tag cuts a fork release for HACS. |
+| `versatile-thermostat-sync` | `ci/Jenkinsfile.sync` | Weekly (Monday 03:00): merges upstream's latest **stable** release tag into `native-preset-mode`, pushes, and if the branch has moved past the latest `v*` tag cuts a fork release for HACS. |
 | `versatile-thermostat` | `ci/Jenkinsfile` | Full pytest suite in a Python venv on the Jenkins agent (`BRANCH` parameter). |
 
 ## Sync job: merge and versioning
 
+- **Stable releases only (since 2026-12-21).** The job merges upstream's newest `vX.Y.Z`
+  tag, never `upstream/main` and never alpha/beta tags: in 2026-12 upstream main carried
+  13.0.0-alpha/beta (core auto-start/stop, heating failure detection and auto-fan moved to
+  plugins) and the fork must not release pre-release code. Upstream tags are read with
+  `git ls-remote` because the fork's own release tags use the same `v*` namespace.
 - **Real merge, not fast-forward** — `native-preset-mode` always carries the
   native_preset_mode patch commits on top of upstream.
 - **Version-line conflicts are resolved automatically.** The fork bumps its own
@@ -26,7 +31,7 @@ upstream's and is deliberately left untouched for the same reason.
   ours-vs-theirs rule refused — and continues. Any other conflict aborts the merge and fails the job —
   resolve it by hand (first real one: 2026-11-02, `thermostat_climate.py`
   `underlying_changed()` vs upstream's debounced underlying-temperature tracking):
-  merge `upstream/main` locally, run the `versatile-thermostat` job on a temporary
+  merge the upstream stable tag locally, run the `versatile-thermostat` job on a temporary
   branch, push `native-preset-mode`, then re-run this job — it releases because
   the branch is past the latest tag.
 - **When to release** is decided against the latest `v*` tag, not "did this run
