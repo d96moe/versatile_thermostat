@@ -143,3 +143,4 @@ mempalace.yaml
 # Short-term agent memory (local task folders)
 .agents/local/
 .claude/settings.local.json
+.ha-test-version

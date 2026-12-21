@@ -9,7 +9,7 @@ upstream's and is deliberately left untouched for the same reason.
 | Job | File | What it does |
 |---|---|---|
 | `versatile-thermostat-sync` | `ci/Jenkinsfile.sync` | Weekly (Monday 03:00): merges upstream's latest **stable** release tag into `native-preset-mode`, pushes, and if the branch has moved past the latest `v*` tag cuts a fork release for HACS. |
-| `versatile-thermostat` | `ci/Jenkinsfile` | Full pytest suite in a Python venv on the Jenkins agent (`BRANCH` parameter). |
+| `versatile-thermostat` | `ci/Jenkinsfile` | Full pytest suite against the latest stable Home Assistant, in a `python:3.14-slim` container (`BRANCH` parameter). |
 
 ## Sync job: merge and versioning
 
@@ -44,6 +44,21 @@ upstream's and is deliberately left untouched for the same reason.
   10.5.1 upstream → 10.5.3).
 - The release is a GitHub release with `versatile_thermostat.zip` attached. HACS
   shows it as an update on its next refresh; installing it in HA is a manual step.
+
+## Test dependencies: always the latest stable Home Assistant
+
+Both jobs install the test environment with `ci/install_ha_test_deps.py` instead of a
+plain `pip install -r requirements_test.txt`. On every run it:
+
+1. picks the newest stable Home Assistant that has a matching `pytest-homeassistant`
+   release on PyPI (`HA_VERSION=<v>` forces one);
+2. drops upstream's `homeassistant==` pin from the flattened requirements (upstream's
+   files are left untouched, so syncs never conflict on it);
+3. installs with core's `package_constraints.txt` for that version, so dependencies such as
+   `habluetooth` stay at what that HA release ships with. Unconstrained, habluetooth 10.0.0
+   (2026-12-20) broke every bluetooth test fixture.
+
+The chosen version is printed as `=== testing against Home Assistant <v> ===`.
 
 ## Dry-running the sync logic
 

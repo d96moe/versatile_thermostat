@@ -102,7 +102,7 @@ pipeline {
                         docker run --rm -v "$PWD":/src -w /src --user "$(id -u):$(id -g)" -e HOME=/tmp python:3.14-slim bash -ec "
                             python -m venv /tmp/venv
                             /tmp/venv/bin/pip install -q --upgrade pip
-                            /tmp/venv/bin/pip install -q -r requirements_test.txt
+                            /tmp/venv/bin/python ci/install_ha_test_deps.py requirements_test.txt
                             /tmp/venv/bin/python -m pytest tests/ -p no:cacheprovider -q --tb=short
                         "
                         echo "=== Test gate green ==="
