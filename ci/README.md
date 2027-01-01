@@ -56,7 +56,10 @@ plain `pip install -r requirements_test.txt`. On every run it:
 1. picks the newest stable Home Assistant that has a matching `pytest-homeassistant`
    release on PyPI (`HA_VERSION=<v>` forces one);
 2. drops upstream's `homeassistant==` pin from the flattened requirements (upstream's
-   files are left untouched, so syncs never conflict on it);
+   files are left untouched, so syncs never conflict on it), and reduces any other upstream
+   `==` pin to the bare package name when HA's constraints (step 3) pin that package too, so
+   HA's version wins. Upstream 13.x pins `habluetooth==9.0.0`, which pip could not combine
+   with the 7.2.1 of HA 2026.12.4 (2027-01-01);
 3. installs with core's `package_constraints.txt` for that version, so dependencies such as
    `habluetooth` stay at what that HA release ships with. Unconstrained, habluetooth 10.0.0
    (2026-12-20) broke every bluetooth test fixture.
