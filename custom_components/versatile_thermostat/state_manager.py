@@ -148,7 +148,12 @@ class StateManager:
                 self._current_state.set_hvac_mode(VThermHvacMode_OFF)
                 vtherm.set_hvac_off_reason(HVAC_OFF_REASON_WINDOW_DETECTION)
 
-        elif vtherm.auto_start_stop_manager and vtherm.auto_start_stop_manager.is_auto_stop_detected and self._requested_state.hvac_mode != VThermHvacMode_OFF:
+        elif (
+            vtherm.auto_start_stop_manager
+            and vtherm.auto_start_stop_manager.is_auto_stop_detected
+            and getattr(vtherm, "is_overpowering_detected", False) is not True
+            and self._requested_state.hvac_mode != VThermHvacMode_OFF
+        ):
             stop_mode = vtherm.auto_start_stop_manager.stop_mode
             if stop_mode != VThermHvacMode_OFF and stop_mode in vtherm.vtherm_hvac_modes:
                 self._current_state.set_hvac_mode(stop_mode)
@@ -209,7 +214,8 @@ class StateManager:
 
         - check if power manager is detected has an impact on preset
         - if not check if safety manager has an impact on preset
-        - if not check if timed preset manager has a timed preset active
+        - if not check if a timed preset is active (whatever the effective HVAC mode is);
+          overpowering, safety and frost central mode keep precedence
         - else set preset to requested_state.preset
 
         Send an event if preset has changed
@@ -237,8 +243,10 @@ class StateManager:
                 self._current_state.set_preset(VThermPreset.FROST)
                 vtherm.set_temperature_reason(MSG_TARGET_TEMP_CENTRAL_MODE)
 
-        # then check if a timed preset is active
-        elif vtherm.timed_preset_manager.is_timed_preset_active and self._current_state.hvac_mode != VThermHvacMode_OFF:
+        # then check if a timed preset is active: it applies whatever the effective
+        # HVAC mode is, so that a timed preset stays effective while the thermostat is
+        # off. Overpowering, safety and frost central mode keep precedence (above).
+        elif vtherm.timed_preset_manager.is_timed_preset_active:
             timed_preset = vtherm.timed_preset_manager.timed_preset
             if timed_preset:
                 self._current_state.set_preset(timed_preset)

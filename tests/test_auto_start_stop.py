@@ -1,2389 +1,968 @@
-# pylint: disable=wildcard-import, unused-wildcard-import, protected-access, unused-argument, line-too-long, unused-variable, too-many-lines
+# pylint: disable=wildcard-import, unused-wildcard-import, protected-access, unused-argument, line-too-long
 
-""" Test the Auto Start Stop algorithm management """
+"""Core state-arbitration regression tests for the external auto_start_stop plugin slot."""
+
 from datetime import datetime, timedelta
-import logging
-from unittest.mock import patch, call
+from unittest.mock import PropertyMock, patch
+
 import pytest
 
-from homeassistant.components.climate import (
-    DOMAIN as CLIMATE_DOMAIN,
-    SERVICE_SET_PRESET_MODE,
-)
-from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
-from homeassistant.components.select import DOMAIN as SELECT_DOMAIN
+from homeassistant.components.climate import DOMAIN as CLIMATE_DOMAIN, SERVICE_SET_PRESET_MODE
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.versatile_thermostat.thermostat_climate import (
-    ThermostatOverClimate,
-)
-from custom_components.versatile_thermostat.auto_start_stop_algorithm import (
-    AutoStartStopDetectionAlgorithm,
-)
+from custom_components.versatile_thermostat.base_manager import BaseFeatureManager
+from custom_components.versatile_thermostat.thermostat_climate import ThermostatOverClimate
+from custom_components.versatile_thermostat.vtherm_central_api import VersatileThermostatAPI
+
 from .commons import *  # pylint: disable=wildcard-import, unused-wildcard-import
 
-logging.getLogger().setLevel(logging.DEBUG)
+TEMPS = {
+    "frost": 7.0,
+    "eco": 17.0,
+    "comfort": 19.0,
+    "boost": 21.0,
+    "eco_ac": 27.0,
+    "comfort_ac": 25.0,
+    "boost_ac": 23.0,
+    "frost_away": 7.1,
+    "eco_away": 17.1,
+    "comfort_away": 19.1,
+    "boost_away": 21.1,
+    "eco_ac_away": 27.1,
+    "comfort_ac_away": 25.1,
+    "boost_ac_away": 23.1,
+}
 
 
-async def test_auto_start_stop_algo_slow_heat_off(hass: HomeAssistant):
-    """Testing directly the algorithm in Slow level"""
-    algo: AutoStartStopDetectionAlgorithm = AutoStartStopDetectionAlgorithm(
-        AUTO_START_STOP_LEVEL_SLOW, "testu"
-    )
+class FakeAutoStartStopManager(BaseFeatureManager):
+    """Minimal external feature manager owning the auto_start_stop plugin slot."""
 
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
+    def __init__(self, thermostat) -> None:
+        super().__init__(thermostat, thermostat.hass, "fake_auto_start_stop")
+        self.want_stop = False
+        self._stopped = False
+        self._stop_mode: VThermHvacMode = VThermHvacMode_OFF
+        self.reset_switch_delay_calls = 0
 
-    assert algo._dt == 30
-    assert algo._vtherm_name == "testu"
+    def post_init(self, entry_infos) -> None:
+        """Nothing to initialize."""
 
-    # 1. should not stop (accumulated_error too low)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=21,
-        current_temp=22,
-        slope_min=0.1,
-        now=now,
-    )
-    assert ret is False
-    assert algo.accumulated_error == -1
-    assert algo.last_switch_date is None
+    async def start_listening(self, force: bool = False) -> None:
+        """Nothing to listen."""
 
-    # 2. should not stop (accumulated_error too low)
-    now = now + timedelta(minutes=5)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=21,
-        current_temp=23,
-        slope_min=0.1,
-        now=now,
-    )
-    assert ret is False
-    assert algo.accumulated_error == -6
-    assert algo.last_switch_date is None
+    async def refresh_state(self) -> bool:
+        """Apply the test-controlled stop decision."""
+        self._stopped = self.want_stop
+        return self._stopped
 
-    # 3. should not stop (accumulated_error too low)
-    now = now + timedelta(minutes=2)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=21,
-        current_temp=23,
-        slope_min=0.1,
-        now=now,
-    )
-    assert algo.accumulated_error == -8
-    assert ret is False
-    assert algo.last_switch_date is None
+    async def refresh_and_update_if_changed(self) -> bool:
+        """Mirror the plugin's temperature-event hook."""
+        old = self._stopped
+        new = await self.refresh_state()
+        if old != new:
+            await self._vtherm.async_request_state_refresh()
+            return True
+        return False
 
-    # 4 .No change on accumulated error because the new measure is too near the last one
-    now = now + timedelta(seconds=11)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=21,
-        current_temp=23,
-        slope_min=0.1,
-        now=now,
-    )
-    assert algo.accumulated_error == -8
-    assert ret is False
-    assert algo.last_switch_date is None
+    def reset_switch_delay(self) -> None:
+        """Record delay resets triggered on preset or target temperature changes."""
+        self.reset_switch_delay_calls += 1
 
-    # 5. should stop now because accumulated_error is > ERROR_THRESHOLD for slow (10)
-    now = now + timedelta(minutes=4)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=21,
-        current_temp=22,
-        slope_min=0.1,
-        now=now,
-    )
-    assert algo.accumulated_error == -10
-    assert ret is True
-    assert algo.last_switch_date is not None
-    assert algo.last_switch_date == now
-    last_now = now
+    async def set_stop_mode(self, stop_mode: VThermHvacMode) -> None:
+        """Update the stop mode and refresh the thermostat when currently stopped."""
+        self._stop_mode = stop_mode
+        if self._stopped:
+            await self._vtherm.async_request_state_refresh()
 
-    # 6. inverse the temperature (target > current) -> accumulated_error should be divided by 2
-    now = now + timedelta(minutes=2)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=22,
-        current_temp=21,
-        slope_min=-0.1,
-        now=now,
-    )
-    assert algo.accumulated_error == -4  # -10/2 + 1
-    assert ret is True
-    assert algo.last_switch_date == last_now
+    @property
+    def is_auto_stop_detected(self) -> bool:
+        return self._stopped
 
-    # 7. change level to slow (no real change) -> error_accumulated should not reset to 0
-    algo.set_level(AUTO_START_STOP_LEVEL_SLOW)
-    assert algo.accumulated_error == -4
-    assert algo.last_switch_date == last_now
+    @property
+    def stop_mode(self) -> VThermHvacMode:
+        return self._stop_mode
 
-    # 8. change level -> error_accumulated should reset to 0
-    algo.set_level(AUTO_START_STOP_LEVEL_FAST)
-    assert algo.accumulated_error == 0
-    assert algo.last_switch_date == last_now
+    @property
+    def is_configured(self) -> bool:
+        return True
+
+    @property
+    def is_detected(self) -> bool:
+        return self._stopped
+
+    def add_custom_attributes(self, extra_state_attributes: dict) -> None:
+        extra_state_attributes["is_auto_start_stop_configured"] = True
+        extra_state_attributes["auto_start_stop_manager"] = {
+            "is_auto_stop_detected": self._stopped,
+            "auto_start_stop_stop_mode": str(self._stop_mode),
+        }
 
 
-async def test_auto_start_stop_too_fast_change(hass: HomeAssistant):
-    """Testing directly the algorithm in Slow level"""
-    algo: AutoStartStopDetectionAlgorithm = AutoStartStopDetectionAlgorithm(
-        AUTO_START_STOP_LEVEL_SLOW, "testu"
-    )
+class FakeAutoStartStopFactory:
+    """Factory registering FakeAutoStartStopManager under the stable slot name."""
 
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
+    name = CONF_AUTO_START_STOP_STABLE_NAME
 
-    assert algo._dt == 30
-    assert algo._vtherm_name == "testu"
+    def supports(self, thermostat) -> bool:
+        return getattr(thermostat, "is_over_climate", False)
 
-    #
-    # Testing with turn_on
-    #
-
-    # 1. should stop
-    algo._accumulated_error = -100
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=10,
-        current_temp=21,
-        slope_min=0.5,
-        now=now,
-    )
-
-    assert ret is True
-    assert algo.last_switch_date is not None
-    assert algo.last_switch_date == now
-    last_now = now
-
-    # 2. now we should turn on but to near the last change -> no nothing to do
-    now = now + timedelta(minutes=2)
-    algo._accumulated_error = -100
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_HEAT,
-        target_temp=21,
-        current_temp=17,
-        slope_min=-0.1,
-        now=now,
-    )
-    assert ret is True
-    assert algo.last_switch_date == last_now
-
-    # 3. now we should turn on and now is much later ->
-    now = now + timedelta(minutes=30)
-    algo._accumulated_error = -100
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_HEAT,
-        target_temp=21,
-        current_temp=17,
-        slope_min=-0.1,
-        now=now,
-    )
-    assert ret is False
-    assert algo.last_switch_date == now
-    last_now = now
-
-    #
-    # Testing with turn_off
-    #
-
-    # 4. try to turn_off but too speed (29 min)
-    now = now + timedelta(minutes=29)
-    algo._accumulated_error = -100
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=17,
-        current_temp=21,
-        slope_min=0.5,
-        now=now,
-    )
-    assert ret is False
-    assert algo.last_switch_date == last_now
-
-    # 5. turn_off much later (29 min + 1 min)
-    now = now + timedelta(minutes=1)
-    algo._accumulated_error = -100
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=17,
-        current_temp=21,
-        slope_min=0.5,
-        now=now,
-    )
-    assert ret is True
-    assert algo.last_switch_date == now
+    def create(self, thermostat) -> FakeAutoStartStopManager:
+        return FakeAutoStartStopManager(thermostat)
 
 
-async def test_auto_start_stop_algo_medium_cool_off(hass: HomeAssistant):
-    """Testing directly the algorithm in Slow level"""
-    algo: AutoStartStopDetectionAlgorithm = AutoStartStopDetectionAlgorithm(
-        AUTO_START_STOP_LEVEL_MEDIUM, "testu"
-    )
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    assert algo._dt == 15
-    assert algo._vtherm_name == "testu"
-
-    # 1. should not stop (accumulated_error too low)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_COOL,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=22,
-        current_temp=21,
-        slope_min=0.1,
-        now=now,
-    )
-    assert ret is False
-    assert algo.accumulated_error == 1
-
-    # 2. should not stop (accumulated_error too low)
-    now = now + timedelta(minutes=3)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_COOL,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=23,
-        current_temp=21,
-        slope_min=0.1,
-        now=now,
-    )
-    assert ret is False
-    assert algo.accumulated_error == 4
-
-    # 2. should stop
-    now = now + timedelta(minutes=15)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_COOL,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=23,
-        current_temp=21,
-        slope_min=0.1,
-        now=now,
-    )
-    assert ret is True
-    assert algo.accumulated_error == 5  # should be 9 but is capped at error threshold
-
-    # 6. inverse the temperature (target > current) -> accumulated_error should be divided by 2
-    now = now + timedelta(minutes=2)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_COOL,
-        # saved_hvac_mode=VThermHvacMode_OFF,
-        target_temp=21,
-        current_temp=22,
-        slope_min=-0.1,
-        now=now,
-    )
-    assert algo.accumulated_error == 1.5  # 5/2 - 1
-    assert ret is True
-
-
-async def test_auto_start_stop_reset_switch_delay(hass: HomeAssistant):
-    """Test that reset_switch_delay allows immediate restart.
-    This test simulates the bug where VTherm stays OFF when preset changes
-    because nb_minutes_since_last_switch < dt_min.
-    """
-    algo: AutoStartStopDetectionAlgorithm = AutoStartStopDetectionAlgorithm(
-        AUTO_START_STOP_LEVEL_FAST, "testu"
-    )
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    assert algo._dt == 7  # FAST level has dt_min = 7 minutes
-
-    # 1. First stop the VTherm (simulate auto-stop)
-    algo._accumulated_error = -100
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        target_temp=17,  # ECO preset
-        current_temp=20,  # Current temp is above target
-        slope_min=0.1,
-        now=now,
-    )
-    assert ret is True
-    assert algo.last_switch_date == now
-    last_switch = now
-
-    # 2. Now simulate a preset change from ECO (17°) to BOOST (21°) just 2 minutes later
-    # Without reset_switch_delay, this would NOT restart because 2 < 7 (dt_min)
-    now = now + timedelta(minutes=2)
-    algo._accumulated_error = 100  # Reset to positive to simulate need for heating
-
-    # Without reset, should_be_turned_off should still return True (stay OFF)
-    # because nb_minutes_since_last_switch (2) < dt_min (7)
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        target_temp=21,  # BOOST preset
-        current_temp=19,  # Current temp is now below target
-        slope_min=-0.1,
-        now=now,
-    )
-    # BUG: Without the fix, ret would still be True (stays OFF) because dt_min delay not reached
-    assert ret is True
-    assert algo.last_switch_date == last_switch  # No change in switch date
-
-    # 3. Now call reset_switch_delay (simulating what happens when preset changes)
-    algo.reset_switch_delay()
-    assert algo.last_switch_date is None
-
-    # 4. Now should_be_turned_off should return False (restart) immediately
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        target_temp=21,  # BOOST preset
-        current_temp=19,  # Current temp is below target
-        slope_min=-0.1,
-        now=now,
-    )
-    assert ret is False  # Should restart because dt_min delay is bypassed
-    # Note: last_switch_date stays None because _last_should_be_off was already reset to
-    # False by reset_switch_delay(), so should_be_turned_off() sees no state change
-    # (False → False). The important result is ret=False (VTherm restarts).
-
-
-async def test_auto_start_stop_reset_switch_delay_grey_zone(hass: HomeAssistant):
-    """Test that reset_switch_delay exits the stop state even in the 'grey zone'
-    where neither the turn-on nor the turn-off condition is explicitly met.
-
-    Regression test for the bug where a preset change did not exit the auto-stop
-    state when the predicted temperature (current_temp + slope * dt) was between
-    (target - TEMP_HYSTERESIS) and (target + TEMP_HYSTERESIS), causing _last_should_be_off
-    to stay True because neither condition was triggered.
-    """
-    algo: AutoStartStopDetectionAlgorithm = AutoStartStopDetectionAlgorithm(AUTO_START_STOP_LEVEL_FAST, "testu")
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    assert algo._dt == 7  # FAST level has dt_min = 7 minutes
-
-    # 1. Simulate the auto-stopped state: room at 19°C, target 17°C → auto-stop
-    algo._accumulated_error = -2  # at threshold → fully "stopped"
-    algo._last_should_be_off = True
-    algo._last_switch_date = now
-
-    # 2. User immediately changes preset to BOOST (21°C). Room still at 19°C with
-    # a slight positive slope (thermal inertia after heater stopped).
-    # Grey zone: temp_at_dt = 19 + 0.2 * 7 = 20.4 which is < 20.5 (target - hysteresis)
-    # but > 20.5... wait, let's use 19.5°C room and slope 0.2 to land in the grey zone:
-    # temp_at_dt = 19.5 + 0.2 * 7 = 20.9 which is > 20.5 (turn-on cond. false)
-    # AND accumulated_error after reset calc won't reach -threshold (turn-off cond. false)
-    now = now + timedelta(minutes=0)  # immediate preset change
-    algo.reset_switch_delay()
-
-    # Verify reset_switch_delay cleared the last decision flag
-    assert algo._last_should_be_off is False
-    assert algo._last_switch_date is None
-    assert algo._last_calculation_date is None
-
-    # 3. Call should_be_turned_off in the grey zone:
-    #    - room at 19.5°C, new target 21°C, positive slope 0.2°/min
-    #    - temp_at_dt = 19.5 + 0.2 * 7 = 20.9
-    #    - turn-on condition: 20.9 <= 21 - 0.5 = 20.5? NO → condition not met
-    #    - turn-off: accumulated_error won't be at -threshold (positive error) → NO
-    #    - NEITHER condition → _last_should_be_off stays False (from reset)
-    #    - BUG (without fix): returned True because _last_should_be_off was still True
-    ret = algo.should_be_turned_off(
-        requested_hvac_mode=VThermHvacMode_HEAT,
-        target_temp=21.0,  # BOOST preset
-        current_temp=19.5,  # Room still warm but below target
-        slope_min=0.2,  # Slight positive slope (thermal inertia)
-        now=now,
-    )
-    # With the fix: _last_should_be_off was reset to False, so grey zone defaults to False
-    assert ret is False, "Preset change should exit auto-stop state even in the grey zone " "(neither turn-on nor turn-off condition explicitly met)"
-
-
-async def test_auto_start_stop_none_vtherm(
-    hass: HomeAssistant, skip_hass_states_is_state
-):
-    """Test than auto-start/stop is disabled with a real over_climate VTherm in NONE level"""
-
-    # vtherm_api: VersatileThermostatAPI = VersatileThermostatAPI.get_vtherm_api(hass)
-
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
+def _build_over_climate_entry(
+    *,
+    use_window: bool = False,
+    use_motion: bool = False,
+    use_presence: bool = True,
+) -> MockConfigEntry:
+    """Build an over_climate entry for auto_start_stop slot arbitration tests."""
+    data = {
+        CONF_NAME: "overClimate",
+        CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
+        CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
+        CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
+        CONF_CYCLE_MIN: 5,
+        CONF_TEMP_MIN: 15,
+        CONF_TEMP_MAX: 30,
+        CONF_USE_WINDOW_FEATURE: use_window,
+        CONF_USE_MOTION_FEATURE: use_motion,
+        CONF_USE_POWER_FEATURE: False,
+        CONF_USE_PRESENCE_FEATURE: use_presence,
+        CONF_UNDERLYING_LIST: ["climate.mock_climate"],
+        CONF_MINIMAL_ACTIVATION_DELAY: 30,
+        CONF_MINIMAL_DEACTIVATION_DELAY: 0,
+        CONF_SAFETY_DELAY_MIN: 5,
+        CONF_SAFETY_MIN_ON_PERCENT: 0.3,
+        CONF_AC_MODE: True,
     }
+    if use_presence:
+        data[CONF_PRESENCE_SENSOR] = "binary_sensor.presence_sensor"
+    if use_window:
+        data[CONF_WINDOW_SENSOR] = "binary_sensor.window_sensor"
+        data[CONF_WINDOW_DELAY] = 10
+    if use_motion:
+        data[CONF_MOTION_SENSOR] = "binary_sensor.mock_motion_sensor"
+        data[CONF_MOTION_DELAY] = 10
+        data[CONF_MOTION_OFF_DELAY] = 30
+        data[CONF_MOTION_PRESET] = "comfort"
+        data[CONF_NO_MOTION_PRESET] = "eco"
 
-    config_entry = MockConfigEntry(
+    return MockConfigEntry(
         domain=DOMAIN,
         title="TheOverClimateMockName",
         unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: False,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_NONE,
-        },
+        data=data,
     )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-    # Check correct initialization of auto_start_stop attributes
-    assert vtherm._attr_extra_state_attributes.get("auto_start_stop_level") is None
-    assert vtherm._attr_extra_state_attributes.get("auto_start_stop_dtmin") is None
-
-    # 1. Vtherm auto-start/stop should be in NONE mode
-    assert (
-        vtherm.auto_start_stop_manager.auto_start_stop_level
-        == AUTO_START_STOP_LEVEL_NONE
-    )
-
-    # 2. We should not find any switch Enable entity
-    assert (
-        search_entity(hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN)
-        is None
-    )
-
-    vtherm.remove_thermostat()
-
-
-async def test_auto_start_stop_medium_heat_vtherm(
-    hass: HomeAssistant, skip_hass_states_is_state
-):
-    """Test than auto-start/stop works with a real over_climate VTherm in MEDIUM level"""
-
-    # vtherm_api: VersatileThermostatAPI = VersatileThermostatAPI.get_vtherm_api(hass)
-
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_MEDIUM,
-        },
-    )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Check correct initialization of auto_start_stop attributes
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_level"] == AUTO_START_STOP_LEVEL_MEDIUM
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_dtmin"] == 15
-
-    # 1. Vtherm auto-start/stop should be in MEDIUM mode and an enable entity should exists
-    assert (
-        vtherm.auto_start_stop_manager.auto_start_stop_level
-        == AUTO_START_STOP_LEVEL_MEDIUM
-    )
-    enable_entity = search_entity(
-        hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN
-    )
-    assert enable_entity is not None
-    assert enable_entity.state == STATE_ON
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    # 2. Set mode to Heat and preset to Comfort
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 18, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
-    await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
-    await hass.async_block_till_done()
-
-    assert vtherm.target_temperature == 19.0
-    # VTherm should be heating
-    assert vtherm.hvac_mode == VThermHvacMode_HEAT
-
-    # 3. Set current temperature to 19 5 min later
-    now = now + timedelta(minutes=5)
-    # reset accumulated error (only for testing)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 19, now, False)
-        await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == 0, timeout=3.0, hass=hass)
-
-        # VTherm should still be heating
-        assert vtherm.hvac_mode == VThermHvacMode_HEAT
-        assert mock_send_event.call_count == 0
-        assert (
-            vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == 0
-        )  # target = current = 19
-
-    # 4. Set current temperature to 20 5 min later
-    now = now + timedelta(minutes=5)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 20, now, False)
-        await wait_for_local_condition(lambda: abs(vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error + 2.5) < 0.01, timeout=3.0, hass=hass)
-
-        # VTherm should still be heating
-        assert vtherm.hvac_mode == VThermHvacMode_HEAT
-        assert mock_send_event.call_count == 0
-        # accumulated_error = target - current = -1 x 5 min / 2
-        assert abs(vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error + 2.5) < 0.01
-
-    # 5. Set current temperature to 21 5 min later -> should turn off
-    now = now + timedelta(minutes=5)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 21, now, False)
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # VTherm should have been stopped
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-
-        # accumulated_error = -2.5 + target - current = -2 x 5 min / 2 capped to 5
-        assert abs(vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error + 5) < 0.01
-
-        # a message should have been sent
-        assert mock_send_event.call_count >= 1
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "stop",
-                        "name": "overClimate",
-                        "cause": "Auto stop conditions reached",
-                        "hvac_mode": VThermHvacMode_OFF,
-                        "saved_hvac_mode": VThermHvacMode_HEAT,
-                        "target_temperature": 19.0,
-                        "current_temperature": 21.0,
-                        "temperature_slope": 0.167,
-                        "accumulated_error": -5,
-                        "accumulated_error_threshold": 5,
-                    },
-                )
-            ]
-        )
-
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    EventType.HVAC_MODE_EVENT,
-                    {
-                        "hvac_mode": VThermHvacMode_OFF,
-                    },
-                )
-            ]
-        )
-
-    # 6. Set temperature to small over the target, so that it will stay to OFF
-    now = now + timedelta(minutes=10)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 19.5, now, False)
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # accumulated_error = .... capped to -5
-        assert abs(vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error + 5) < 0.01
-
-        # VTherm should stay stopped cause slope is too low to allow the turn to On
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-
-    # 7. Set temperature to over the target, so that it will turn to heat
-    now = now + timedelta(minutes=20)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 18, now, True)
-        await hass.async_block_till_done()
-
-        # accumulated_error = -5/2 + target - current = 1 x 20 min / 2 capped to 5
-        assert abs(vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error - 5) < 0.01
-
-        # VTherm should have been stopped
-        assert vtherm.hvac_mode == VThermHvacMode_HEAT
-        assert vtherm.hvac_off_reason is None
-
-        # a message should have been sent
-        assert mock_send_event.call_count >= 1
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "start",
-                        "name": "overClimate",
-                        "cause": "Auto start conditions reached",
-                        "hvac_mode": VThermHvacMode_HEAT,
-                        "saved_hvac_mode": VThermHvacMode_HEAT,  # saved don't change
-                        "target_temperature": 19.0,
-                        "current_temperature": 18.0,
-                        "temperature_slope": -0.034,
-                        "accumulated_error": 5,
-                        "accumulated_error_threshold": 5,
-                    },
-                )
-            ]
-        )
-
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    EventType.HVAC_MODE_EVENT,
-                    {
-                        "hvac_mode": VThermHvacMode_HEAT,
-                    },
-                )
-            ]
-        )
-
-    vtherm.remove_thermostat()
-
-
-async def test_auto_start_stop_fast_ac_vtherm(
-    hass: HomeAssistant, skip_hass_states_is_state
-):
-    """Test than auto-start/stop works with a real over_climate VTherm in FAST level and AC mode"""
-
-    # vtherm_api: VersatileThermostatAPI = VersatileThermostatAPI.get_vtherm_api(hass)
-
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Check correct initialization of auto_start_stop attributes
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_level"] == AUTO_START_STOP_LEVEL_FAST
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_dtmin"] == 7
-
-    # 1. Vtherm auto-start/stop should be in MEDIUM mode and an enable entity should exists
-    assert (
-        vtherm.auto_start_stop_manager.auto_start_stop_level
-        == AUTO_START_STOP_LEVEL_FAST
-    )
-    enable_entity = search_entity(
-        hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN
-    )
-    assert enable_entity is not None
-    assert enable_entity.state == STATE_ON
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    # 2. Set mode to Heat and preset to Comfort
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 27, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_COOL)
-    await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
-    await hass.async_block_till_done()
-
-    assert vtherm.target_temperature == 25.0
-    # VTherm should be cooling
-    assert vtherm.hvac_mode == VThermHvacMode_COOL
-
-    # 3. Set current temperature to 19 5 min later
-    now = now + timedelta(minutes=5)
-    # reset accumulated error for test
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 25, now, True)
-        await hass.async_block_till_done()
-
-        # VTherm should still be cooling
-        assert vtherm.hvac_mode == VThermHvacMode_COOL
-        assert mock_send_event.call_count == 0
-        assert (
-            vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error
-            == 0  # target = current = 25
-        )
-
-    # 4. Set current temperature to 23 5 min later -> should turn off
-    now = now + timedelta(minutes=5)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 23, now, True)
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # VTherm should have been stopped
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-
-        # accumulated_error = target - current = 2 x 5 min / 2 capped to 2
-        assert (
-            vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == 2
-        )
-
-        # a message should have been sent
-        assert mock_send_event.call_count >= 1
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "stop",
-                        "name": "overClimate",
-                        "cause": "Auto stop conditions reached",
-                        "hvac_mode": VThermHvacMode_OFF,
-                        "saved_hvac_mode": VThermHvacMode_COOL,
-                        "target_temperature": 25.0,
-                        "current_temperature": 23.0,
-                        "temperature_slope": -0.28,
-                        "accumulated_error": 2,
-                        "accumulated_error_threshold": 2,
-                    },
-                )
-            ]
-        )
-
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    EventType.HVAC_MODE_EVENT,
-                    {
-                        "hvac_mode": VThermHvacMode_OFF,
-                    },
-                )
-            ]
-        )
-
-    # 5. Set temperature to over the target, but slope is too low -> no change
-    now = now + timedelta(minutes=30)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 25.5, now, True)
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # accumulated_error = 2/2 + target - current = -1 x 20 min / 2 capped to 2
-        assert (
-            vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == -2
-        )
-
-        # VTherm should stay stopped
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        # a message should have been sent
-        assert mock_send_event.call_count == 0
-
-    # 6. Set temperature to over the target, so that it will turn to COOL
-    now = now + timedelta(minutes=5)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 26.5, now, True)
-        await hass.async_block_till_done()
-
-        # accumulated_error = 2/2 + target - current = -1 x 20 min / 2 capped to 2
-        assert (
-            vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == -2
-        )
-
-        # VTherm should have been stopped
-        assert vtherm.hvac_mode == VThermHvacMode_COOL
-        # a message should have been sent
-        assert mock_send_event.call_count >= 1
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "start",
-                        "name": "overClimate",
-                        "cause": "Auto start conditions reached",
-                        "hvac_mode": VThermHvacMode_COOL,
-                        "saved_hvac_mode": VThermHvacMode_COOL,  # saved don't change
-                        "target_temperature": 25.0,
-                        "current_temperature": 26.5,
-                        "temperature_slope": 0.112,
-                        "accumulated_error": -2,
-                        "accumulated_error_threshold": 2,
-                    },
-                )
-            ]
-        )
-
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    EventType.HVAC_MODE_EVENT,
-                    {
-                        "hvac_mode": VThermHvacMode_COOL,
-                    },
-                )
-            ]
-        )
-
-    vtherm.remove_thermostat()
 
 
 @pytest.mark.parametrize("inhibited", [False, True], ids=["auto-stop", "inhibited-auto-stop"])
-async def test_auto_start_stop_off_preset_change_updates_climate_state(hass: HomeAssistant, skip_hass_states_is_state, inhibited: bool):
-    """A preset change is visible while auto-start/stop keeps the VTherm off, also when inhibited."""
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-    await create_and_register_mock_climate(
-        hass,
-        "mock_climate",
-        "mock_climate",
-        {},
-        hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT],
-    )
-    vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    now = datetime.now(tz=get_tz(hass))
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 16, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
-    await vtherm.async_set_preset_mode(VThermPreset.ECO)
-    await hass.async_block_till_done()
-
-    now += timedelta(minutes=5)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    vtherm._set_now(now)
-    await send_temperature_change_event(vtherm, 19, now, False)
-    await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-    await hass.async_block_till_done()
-
-    assert vtherm.hvac_mode == VThermHvacMode_OFF
-    assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-    assert vtherm.auto_start_stop_manager.is_auto_stop_detected is True
-
-    expected_off_reason = HVAC_OFF_REASON_AUTO_START_STOP
-    expected_published_inhibition = None
-    if inhibited:
-        await vtherm.async_set_inhibition(True)
-        await hass.async_block_till_done()
-        expected_off_reason = HVAC_OFF_REASON_INHIBITION
-        expected_published_inhibition = True
-        assert vtherm.is_inhibited is True
-        assert vtherm.hvac_off_reason == expected_off_reason
-        assert vtherm.auto_start_stop_manager.is_auto_stop_detected is True
-
-    climate_state = hass.states.get(vtherm.entity_id)
-    assert climate_state is not None
-    assert (
-        vtherm.requested_state.hvac_mode,
-        vtherm.requested_state.preset,
-        vtherm.current_state.hvac_mode,
-        vtherm.current_state.preset,
-        vtherm.current_state.target_temperature,
-        climate_state.state,
-        climate_state.attributes.get("preset_mode"),
-        climate_state.attributes.get("temperature"),
-        climate_state.attributes["specific_states"]["hvac_off_reason"],
-        climate_state.attributes["auto_start_stop_manager"]["is_auto_stop_detected"],
-        vtherm.is_inhibited,
-        climate_state.attributes["specific_states"].get("inhibition", {}).get("inhibited"),
-    ) == (
-        VThermHvacMode_HEAT,
-        VThermPreset.ECO,
-        VThermHvacMode_OFF,
-        VThermPreset.ECO,
-        17.0,
-        VThermHvacMode_OFF,
-        VThermPreset.ECO,
-        17.0,
-        expected_off_reason,
-        True,
-        inhibited,
-        expected_published_inhibition,
-    )
-
-    await hass.services.async_call(
-        CLIMATE_DOMAIN,
-        SERVICE_SET_PRESET_MODE,
-        {
-            "entity_id": vtherm.entity_id,
-            "preset_mode": VThermPreset.FROST,
-        },
-        blocking=True,
-    )
-    await hass.async_block_till_done()
-
-    climate_state = hass.states.get(vtherm.entity_id)
-    assert climate_state is not None
-    assert (
-        vtherm.requested_state.hvac_mode,
-        vtherm.requested_state.preset,
-        vtherm.current_state.hvac_mode,
-        vtherm.current_state.preset,
-        vtherm.current_state.target_temperature,
-        vtherm.hvac_mode,
-        vtherm.hvac_off_reason,
-        climate_state.state,
-        climate_state.attributes.get("preset_mode"),
-        climate_state.attributes.get("temperature"),
-        climate_state.attributes["specific_states"]["hvac_off_reason"],
-        climate_state.attributes["auto_start_stop_manager"]["is_auto_stop_detected"],
-        vtherm.is_inhibited,
-        climate_state.attributes["specific_states"].get("inhibition", {}).get("inhibited"),
-    ) == (
-        VThermHvacMode_HEAT,
-        VThermPreset.FROST,
-        VThermHvacMode_OFF,
-        VThermPreset.FROST,
-        7.0,
-        VThermHvacMode_OFF,
-        expected_off_reason,
-        VThermHvacMode_OFF,
-        VThermPreset.FROST,
-        7.0,
-        expected_off_reason,
-        True,
-        inhibited,
-        expected_published_inhibition,
-    )
-
-    vtherm.remove_thermostat()
-
-
-async def test_auto_start_stop_medium_heat_vtherm_preset_change(
-    hass: HomeAssistant, skip_hass_states_is_state
+async def test_auto_start_stop_off_preset_change_updates_climate_state(
+    hass: HomeAssistant, skip_hass_states_is_state, inhibited: bool
 ):
-    """Test than auto-start/stop restart a VTherm stopped upon preset_change (in fast mode)"""
+    """A preset change is visible while auto-start/stop keeps the VTherm off, also when inhibited."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(FakeAutoStartStopFactory())
+    try:
+        config_entry = _build_over_climate_entry(use_window=False, use_presence=True)
+        await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT],
+        )
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
+        await set_all_climate_preset_temp(hass, vtherm, TEMPS, "overclimate")
+        manager: FakeAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, FakeAutoStartStopManager)
 
-    # vtherm_api: VersatileThermostatAPI = VersatileThermostatAPI.get_vtherm_api(hass)
+        now = datetime.now(tz=get_tz(hass))
+        await send_presence_change_event(vtherm, True, False, now)
+        await send_temperature_change_event(vtherm, 16, now, True)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
+        await vtherm.async_set_preset_mode(VThermPreset.ECO)
+        await hass.async_block_till_done()
 
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Check correct initialization of auto_start_stop attributes
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_level"] == AUTO_START_STOP_LEVEL_FAST
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_dtmin"] == 7
-
-    # 1. Vtherm auto-start/stop should be in MEDIUM mode
-    assert (
-        vtherm.auto_start_stop_manager.auto_start_stop_level
-        == AUTO_START_STOP_LEVEL_FAST
-    )
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    # 2. Set mode to Heat and preset to Comfort
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 16, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
-    await vtherm.async_set_preset_mode(VThermPreset.ECO)
-    await hass.async_block_till_done()
-
-    assert vtherm.target_temperature == 17.0
-    # VTherm should be heating
-    assert vtherm.hvac_mode == VThermHvacMode_HEAT
-
-    # 3. Set current temperature to 21 5 min later to auto-stop
-    now = now + timedelta(minutes=5)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
+        now += timedelta(minutes=5)
         vtherm._set_now(now)
+        manager.want_stop = True
         await send_temperature_change_event(vtherm, 19, now, False)
-
         await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
+        await hass.async_block_till_done()
 
-        # VTherm should have been stopped
         assert vtherm.hvac_mode == VThermHvacMode_OFF
         assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
+        assert manager.is_auto_stop_detected is True
 
-        assert vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == -2
+        expected_off_reason = HVAC_OFF_REASON_AUTO_START_STOP
+        expected_published_inhibition = None
+        if inhibited:
+            await vtherm.async_set_inhibition(True)
+            await hass.async_block_till_done()
+            expected_off_reason = HVAC_OFF_REASON_INHIBITION
+            expected_published_inhibition = True
+            assert vtherm.is_inhibited is True
+            assert vtherm.hvac_off_reason == expected_off_reason
+            assert manager.is_auto_stop_detected is True
 
-        # a message should have been sent
-        assert mock_send_event.call_count >= 1
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "stop",
-                        "name": "overClimate",
-                        "cause": "Auto stop conditions reached",
-                        "hvac_mode": VThermHvacMode_OFF,
-                        "saved_hvac_mode": VThermHvacMode_HEAT,
-                        "target_temperature": 17.0,
-                        "current_temperature": 19.0,
-                        "temperature_slope": 0.3,
-                        "accumulated_error": -2,
-                        "accumulated_error_threshold": 2,
-                    },
-                )
-            ]
+        climate_state = hass.states.get(vtherm.entity_id)
+        assert climate_state is not None
+        assert (
+            vtherm.requested_state.hvac_mode,
+            vtherm.requested_state.preset,
+            vtherm.current_state.hvac_mode,
+            vtherm.current_state.preset,
+            vtherm.current_state.target_temperature,
+            climate_state.state,
+            climate_state.attributes.get("preset_mode"),
+            climate_state.attributes.get("temperature"),
+            climate_state.attributes["specific_states"]["hvac_off_reason"],
+            climate_state.attributes["auto_start_stop_manager"]["is_auto_stop_detected"],
+            vtherm.is_inhibited,
+            climate_state.attributes["specific_states"].get("inhibition", {}).get("inhibited"),
+        ) == (
+            VThermHvacMode_HEAT,
+            VThermPreset.ECO,
+            VThermHvacMode_OFF,
+            VThermPreset.ECO,
+            17.0,
+            VThermHvacMode_OFF,
+            VThermPreset.ECO,
+            17.0,
+            expected_off_reason,
+            True,
+            inhibited,
+            expected_published_inhibition,
         )
 
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    EventType.HVAC_MODE_EVENT,
-                    {
-                        "hvac_mode": VThermHvacMode_OFF,
-                    },
-                )
-            ]
+        await hass.services.async_call(
+            CLIMATE_DOMAIN,
+            SERVICE_SET_PRESET_MODE,
+            {
+                "entity_id": vtherm.entity_id,
+                "preset_mode": VThermPreset.FROST,
+            },
+            blocking=True,
         )
-
-    # 4.1 reduce the slope (because slope is smoothed and was very high)
-    now = now + timedelta(minutes=5)
-    await send_temperature_change_event(vtherm, 19, now, True)
-
-    now = now + timedelta(minutes=5)
-    await send_temperature_change_event(vtherm, 18, now, True)
-
-    now = now + timedelta(minutes=5)
-    await send_temperature_change_event(vtherm, 17, now, True)
-
-    # 4. Change preset to auto restart the Vtherm
-    now = now + timedelta(minutes=10)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await vtherm.async_set_preset_mode(VThermPreset.BOOST)
-        await wait_for_local_condition(lambda: vtherm.target_temperature == 21, timeout=3.0, hass=hass)
-
-        assert vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == 2
-
-        # VTherm should have been restarted
-        assert vtherm.hvac_mode == VThermHvacMode_HEAT
-        # a message should have been sent
-        assert mock_send_event.call_count >= 1
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "start",
-                        "name": "overClimate",
-                        "cause": "Auto start conditions reached",
-                        "hvac_mode": VThermHvacMode_HEAT,
-                        "saved_hvac_mode": VThermHvacMode_HEAT,  # saved don't change
-                        "target_temperature": 21.0,
-                        "current_temperature": 17.0,
-                        "temperature_slope": -0.087,
-                        "accumulated_error": 2,
-                        "accumulated_error_threshold": 2,
-                    },
-                )
-            ]
-        )
-
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    EventType.HVAC_MODE_EVENT,
-                    {
-                        "hvac_mode": VThermHvacMode_HEAT,
-                    },
-                )
-            ]
-        )
-
-    vtherm.remove_thermostat()
-
-
-async def test_auto_start_stop_medium_heat_vtherm_preset_change_enable_false(
-    hass: HomeAssistant, skip_hass_states_is_state
-):
-    """Test than auto-start/stop restart a VTherm stopped upon preset_change (in fast mode)"""
-
-    # vtherm_api: VersatileThermostatAPI = VersatileThermostatAPI.get_vtherm_api(hass)
-
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Check correct initialization of auto_start_stop attributes
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_level"] == AUTO_START_STOP_LEVEL_FAST
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_dtmin"] == 7
-
-    # 1. Vtherm auto-start/stop should be in FAST mode and enable should be on
-    # post_init leaves _is_auto_start_stop_enabled=False; simulate switch entity restoring state
-    await vtherm.auto_start_stop_manager.set_auto_start_stop_enable(True)
-
-    assert (
-        vtherm.auto_start_stop_manager.auto_start_stop_level
-        == AUTO_START_STOP_LEVEL_FAST
-    )
-    enable_entity = search_entity(
-        hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN
-    )
-    assert enable_entity is not None
-    assert enable_entity.state == STATE_ON
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"].get("auto_start_stop_enable") is True
-
-    # 2. set enable to false
-    enable_entity.turn_off()
-    await hass.async_block_till_done()
-    assert enable_entity.state == STATE_OFF
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"].get("auto_start_stop_enable") is False
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    # 3. Set mode to Heat and preset to Comfort
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 16, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
-    await vtherm.async_set_preset_mode(VThermPreset.ECO)
-    await hass.async_block_till_done()
-
-    assert vtherm.target_temperature == 17.0
-    # VTherm should be heating
-    assert vtherm.hvac_mode == VThermHvacMode_HEAT
-
-    # 3. Set current temperature to 21 5 min later to auto-stop
-    now = now + timedelta(minutes=5)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 19, now, True)
         await hass.async_block_till_done()
 
-        # VTherm should not have been stopped cause enable is false
-        assert vtherm.hvac_mode == VThermHvacMode_HEAT
-
-        # Not calculated cause enable = false
+        climate_state = hass.states.get(vtherm.entity_id)
+        assert climate_state is not None
         assert (
-            vtherm.auto_start_stop_manager._auto_start_stop_algo.accumulated_error == 0
+            vtherm.requested_state.hvac_mode,
+            vtherm.requested_state.preset,
+            vtherm.current_state.hvac_mode,
+            vtherm.current_state.preset,
+            vtherm.current_state.target_temperature,
+            vtherm.hvac_mode,
+            vtherm.hvac_off_reason,
+            climate_state.state,
+            climate_state.attributes.get("preset_mode"),
+            climate_state.attributes.get("temperature"),
+            climate_state.attributes["specific_states"]["hvac_off_reason"],
+            climate_state.attributes["auto_start_stop_manager"]["is_auto_stop_detected"],
+            vtherm.is_inhibited,
+            climate_state.attributes["specific_states"].get("inhibition", {}).get("inhibited"),
+        ) == (
+            VThermHvacMode_HEAT,
+            VThermPreset.FROST,
+            VThermHvacMode_OFF,
+            VThermPreset.FROST,
+            7.0,
+            VThermHvacMode_OFF,
+            expected_off_reason,
+            VThermHvacMode_OFF,
+            VThermPreset.FROST,
+            7.0,
+            expected_off_reason,
+            True,
+            inhibited,
+            expected_published_inhibition,
         )
 
-        # a message should have been sent
-        assert mock_send_event.call_count == 0
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
 
-    # Restore enable to True before cleanup to avoid restore_state interference
-    enable_entity.turn_on()
-    await hass.async_block_till_done()
-    vtherm.remove_thermostat()
+
+async def test_timed_preset_stays_effective_while_auto_stop_is_active(
+    hass: HomeAssistant, skip_hass_states_is_state
+):
+    """A timed preset keeps its target through auto-stop and when heating resumes."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(FakeAutoStartStopFactory())
+    try:
+        config_entry = _build_over_climate_entry(use_window=False, use_presence=True)
+        await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT],
+        )
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
+        await set_all_climate_preset_temp(hass, vtherm, TEMPS, "overclimate")
+        manager: FakeAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, FakeAutoStartStopManager)
+
+        now = datetime.now(tz=get_tz(hass))
+        await send_presence_change_event(vtherm, True, False, now)
+        await send_temperature_change_event(vtherm, 16, now, True)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
+        await vtherm.async_set_preset_mode(VThermPreset.ECO)
+
+        now += timedelta(minutes=5)
+        vtherm._set_now(now)
+        manager.want_stop = True
+        await send_temperature_change_event(vtherm, 19, now, False)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
+        assert vtherm.current_state.preset == VThermPreset.ECO
+
+        await vtherm.service_set_timed_preset("comfort", 30)
+        assert vtherm.requested_state.preset == VThermPreset.ECO
+        assert vtherm.current_state.hvac_mode == VThermHvacMode_OFF
+        assert vtherm.current_state.preset == VThermPreset.COMFORT
+        assert vtherm.target_temperature == 19.0
+
+        now += timedelta(minutes=5)
+        vtherm._set_now(now)
+        manager.want_stop = False
+        await send_temperature_change_event(vtherm, 16, now, False)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_HEAT, timeout=3.0, hass=hass)
+        await hass.async_block_till_done()
+
+        assert vtherm.requested_state.preset == VThermPreset.ECO
+        assert vtherm.current_state.preset == VThermPreset.COMFORT
+        assert vtherm.target_temperature == 19.0
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
 
 
 async def test_auto_start_stop_fast_heat_window(
     hass: HomeAssistant, skip_hass_states_is_state
 ):
-    """Test than auto-start/stop works with a real over_climate VTherm in FAST level and check
-    interaction with window openess detection"""
+    """Window detection takes precedence over auto-stop and closing the window restores auto-stop."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(FakeAutoStartStopFactory())
+    try:
+        config_entry = _build_over_climate_entry(use_window=True, use_presence=True)
+        await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT],
+        )
 
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
+        assert vtherm is not None
+        await set_all_climate_preset_temp(hass, vtherm, TEMPS, "overclimate")
+        manager: FakeAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, FakeAutoStartStopManager)
 
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: True,
-            CONF_WINDOW_SENSOR: "binary_sensor.window_sensor",
-            CONF_WINDOW_DELAY: 10,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
+        now = datetime.now(tz=get_tz(hass))
 
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
+        # 1. Start in Heat + Comfort with window closed
+        await send_window_change_event(vtherm, False, False, now, False)
+        await send_presence_change_event(vtherm, True, False, now)
+        await send_temperature_change_event(vtherm, 18, now, True)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
+        await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
+        await hass.async_block_till_done()
 
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
+        assert vtherm.target_temperature == 19.0
+        assert vtherm.hvac_mode == VThermHvacMode_HEAT
 
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Check correct initialization of auto_start_stop attributes
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_level"] == AUTO_START_STOP_LEVEL_FAST
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_dtmin"] == 7
-
-    # 1. Vtherm auto-start/stop should be in MEDIUM mode and an enable entity should exists
-    assert (
-        vtherm.auto_start_stop_manager.auto_start_stop_level
-        == AUTO_START_STOP_LEVEL_FAST
-    )
-    enable_entity = search_entity(
-        hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN
-    )
-    assert enable_entity is not None
-    assert enable_entity.state == STATE_ON
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    # 2. Set mode to Heat and preset to Comfort and close the window
-    await send_window_change_event(vtherm, False, False, now, False)
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 18, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
-    await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
-    await hass.async_block_till_done()
-
-    assert vtherm.target_temperature == 19.0
-    # VTherm should be heating
-    assert vtherm.hvac_mode == VThermHvacMode_HEAT
-    # VTherm window_state should be off
-    assert vtherm.window_state == STATE_UNKNOWN  # cause condition is not evaluated
-
-    # 3. Set current temperature to 21 5 min later -> should turn off VTherm
-    now = now + timedelta(minutes=5)
-    # reset accumulated error (only for testing)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
+        # 2. Plugin triggers auto-stop
+        now += timedelta(minutes=5)
         vtherm._set_now(now)
+        manager.want_stop = True
         await send_temperature_change_event(vtherm, 21, now, False)
         await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
 
-        # VTherm should no more be heating
         assert vtherm.hvac_mode == VThermHvacMode_OFF
         assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-        # assert vtherm._saved_hvac_mode == VThermHvacMode_HEAT
-        assert mock_send_event.call_count == 2
 
-    # 4. Open the window and wait for the delay
-    now = now + timedelta(minutes=2)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event, patch(
-        "homeassistant.helpers.condition.state", return_value=True
-    ) as mock_condition:
-        vtherm._set_now(now)
-        try_function = await send_window_change_event(
-            vtherm, True, False, now, sleep=False
-        )
+        # 3. Open window -> window takes precedence in hvac_off_reason
+        now += timedelta(minutes=2)
+        with patch("homeassistant.helpers.condition.state", return_value=True):
+            vtherm._set_now(now)
+            try_function = await send_window_change_event(vtherm, True, False, now, sleep=False)
+            await try_function(None)
+            await wait_for_local_condition(lambda: vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION, timeout=3.0, hass=hass)
 
-        await try_function(None)
+            assert vtherm.hvac_mode == VThermHvacMode_OFF
+            assert vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION
+            assert vtherm.window_state == STATE_ON
 
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
+        # 4. Close window -> VTherm stays off under auto-start/stop reason
+        now += timedelta(minutes=2)
+        with patch("homeassistant.helpers.condition.state", return_value=True):
+            vtherm._set_now(now)
+            try_function = await send_window_change_event(vtherm, False, True, now, sleep=False)
+            await try_function(None)
+            await wait_for_local_condition(lambda: vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP, timeout=3.0, hass=hass)
 
-        # Window takes precedence in the the hvac_off_reason
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION
-        # assert vtherm._saved_hvac_mode == VThermHvacMode_HEAT
+            assert vtherm.hvac_mode == VThermHvacMode_OFF
+            assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
+            assert vtherm.window_state == STATE_OFF
 
-        mock_send_event.assert_not_called()
-
-        assert vtherm.window_state == STATE_ON
-
-    # 5. close the window
-    now = now + timedelta(minutes=2)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event, patch(
-        "homeassistant.helpers.condition.state", return_value=True
-    ) as mock_condition:
-        vtherm._set_now(now)
-        try_function = await send_window_change_event(
-            vtherm, False, True, now, sleep=False
-        )
-
-        await try_function(None)
-
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # The VTherm should stay off because the reason of off is auto-start-stop
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-        # assert vtherm._saved_hvac_mode == VThermHvacMode_HEAT
-
-        assert mock_send_event.call_count == 0
-
-        assert vtherm.window_state == STATE_OFF
-
-    vtherm.remove_thermostat()
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
 
 
 async def test_auto_start_stop_fast_heat_window_mixed(
     hass: HomeAssistant, skip_hass_states_is_state
 ):
-    """Test than auto-start/stop works with a real over_climate VTherm in FAST level and check
-    interaction with window openess detection
-    The case is when first window on, then auto-stop, then window off and then auto-start
-    """
-
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: True,
-            CONF_WINDOW_SENSOR: "binary_sensor.window_sensor",
-            CONF_WINDOW_DELAY: 10,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Check correct initialization of auto_start_stop attributes
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_level"] == AUTO_START_STOP_LEVEL_FAST
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_dtmin"] == 7
-
-    # 1. Vtherm auto-start/stop should be in MEDIUM mode and an enable entity should exists
-    assert (
-        vtherm.auto_start_stop_manager.auto_start_stop_level
-        == AUTO_START_STOP_LEVEL_FAST
-    )
-    enable_entity = search_entity(
-        hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN
-    )
-    assert enable_entity is not None
-    assert enable_entity.state == STATE_ON
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-    # post_init leaves _is_auto_start_stop_enabled=False; simulate switch entity restoring state
-    await vtherm.auto_start_stop_manager.set_auto_start_stop_enable(True)
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    # 2. Set mode to Heat and preset to Comfort and close the window
-    await send_window_change_event(vtherm, False, False, now, False)
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 18, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
-    await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
-    await hass.async_block_till_done()
-
-    assert vtherm.target_temperature == 19.0
-    # VTherm should be heating
-    assert vtherm.hvac_mode == VThermHvacMode_HEAT
-    # VTherm window_state should be off
-    assert vtherm.window_state == STATE_UNKNOWN  # cause try_condition is not evaluated
-
-    # 3. Open the window and wait for the delay
-    now = now + timedelta(minutes=2)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event, patch(
-        "homeassistant.helpers.condition.state", return_value=True
-    ) as mock_condition:
-        vtherm._set_now(now)
-        try_function = await send_window_change_event(
-            vtherm, True, False, now, sleep=False
+    """When window opens first, then auto-stop triggers, closing the window leaves auto-stop active."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(FakeAutoStartStopFactory())
+    try:
+        config_entry = _build_over_climate_entry(use_window=True, use_presence=True)
+        await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT],
         )
 
-        await try_function(None)
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
+        assert vtherm is not None
+        await set_all_climate_preset_temp(hass, vtherm, TEMPS, "overclimate")
+        manager: FakeAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, FakeAutoStartStopManager)
 
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
+        now = datetime.now(tz=get_tz(hass))
 
-        # Nothing should have change (window event is ignoed as we are already OFF)
+        # 1. Start in Heat + Comfort
+        await send_window_change_event(vtherm, False, False, now, False)
+        await send_presence_change_event(vtherm, True, False, now)
+        await send_temperature_change_event(vtherm, 18, now, True)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
+        await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
+        await hass.async_block_till_done()
+        assert vtherm.hvac_mode == VThermHvacMode_HEAT
+
+        # 2. Open window first
+        now += timedelta(minutes=2)
+        with patch("homeassistant.helpers.condition.state", return_value=True):
+            vtherm._set_now(now)
+            try_function = await send_window_change_event(vtherm, True, False, now, sleep=False)
+            await try_function(None)
+            await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
+
+            assert vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION
+            assert vtherm.window_state == STATE_ON
+
+        # 3. Auto-stop detected while window is still open -> window reason keeps priority
+        now += timedelta(minutes=7)
+        vtherm._set_now(now)
+        manager.want_stop = True
+        await send_temperature_change_event(vtherm, 21, now, True)
+        await hass.async_block_till_done()
+
         assert vtherm.hvac_mode == VThermHvacMode_OFF
         assert vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION
-        # assert vtherm._saved_hvac_mode == VThermHvacMode_HEAT
+        assert manager.is_auto_stop_detected is True
 
-        assert mock_send_event.call_count == 1
+        # 4. Close window -> VTherm remains OFF with auto-start/stop reason
+        now += timedelta(minutes=2)
+        with patch("homeassistant.helpers.condition.state", return_value=True):
+            vtherm._set_now(now)
+            try_function = await send_window_change_event(vtherm, False, True, now, sleep=False)
+            await try_function(None)
+            await wait_for_local_condition(lambda: vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP, timeout=3.0, hass=hass)
 
-        assert vtherm.window_state == STATE_ON
+            assert vtherm.hvac_mode == VThermHvacMode_OFF
+            assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
+            assert vtherm.window_state == STATE_OFF
 
-    # 4. Set current temperature to 21 7 min later -> should turn off VTherm due to Auto-start/stop but window takes precedence
-    now = now + timedelta(minutes=7)
-    # reset accumulated error (only for testing)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 21, now, True)
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # VTherm should no more be heating
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION  # No change cause window is in priority
-        # assert vtherm._saved_hvac_mode == VThermHvacMode_HEAT
-        assert mock_send_event.call_count == 1  # Start/stop event only
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "stop",
-                        "name": "overClimate",
-                        "cause": "Auto stop conditions reached",
-                        "hvac_mode": VThermHvacMode_OFF,
-                        "saved_hvac_mode": VThermHvacMode_HEAT,
-                        "target_temperature": 19.0,
-                        "current_temperature": 21.0,
-                        "temperature_slope": 0.167,
-                        "accumulated_error": -2,
-                        "accumulated_error_threshold": 2,
-                    },
-                ),
-            ]
-        )
-        assert vtherm.auto_start_stop_manager.is_auto_stop_detected is True
-
-    # 5. close the window
-    now = now + timedelta(minutes=2)
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event, patch(
-        "homeassistant.helpers.condition.state", return_value=True
-    ) as mock_condition:
-        vtherm._set_now(now)
-        try_function = await send_window_change_event(
-            vtherm, False, True, now, sleep=False
-        )
-
-        await try_function(None)
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # The VTherm should turn on and off again due to auto-start-stop
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason is HVAC_OFF_REASON_AUTO_START_STOP
-        # assert vtherm._saved_hvac_mode == VThermHvacMode_HEAT
-
-        assert vtherm.window_state == STATE_OFF
-        assert mock_send_event.call_count == 0
-
-    vtherm.remove_thermostat()
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
 
 
-async def test_auto_start_stop_disable_vtherm_off(
+async def test_auto_start_stop_dry_stop_mode_uses_ac_preset_temp(
     hass: HomeAssistant, skip_hass_states_is_state
 ):
-    """Test that if auto-start-stop is disabled while VTherm is off, the VTherms turns on
-    This is in the issue #662"""
-
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: False,
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: False,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate"
-    )
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Check correct initialization of auto_start_stop attributes
-    assert (
-        vtherm._attr_extra_state_attributes["is_auto_start_stop_configured"] is True
-    )
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_level"] == AUTO_START_STOP_LEVEL_FAST
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"]["auto_start_stop_dtmin"] == 7
-
-    # 1. Vtherm auto-start/stop should be in FAST mode and enable should be on
-    vtherm._set_now(now)
-
-    assert vtherm.auto_start_stop_manager.auto_start_stop_level == AUTO_START_STOP_LEVEL_FAST
-    enable_entity = search_entity(hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN)
-    assert enable_entity is not None
-    assert enable_entity.state == STATE_ON
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-    # post_init leaves _is_auto_start_stop_enabled=False; simulate switch entity restoring state
-    await vtherm.auto_start_stop_manager.set_auto_start_stop_enable(True)
-
-    assert vtherm._attr_extra_state_attributes["auto_start_stop_manager"].get("auto_start_stop_enable") is True
-
-    # 2. turn off the VTherm with auto-start/stop
-    now = now + timedelta(minutes=5)
-    vtherm._set_now(now)
-    await send_temperature_change_event(vtherm, 25, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
-    await vtherm.async_set_preset_mode(VThermPreset.ECO)
-    await hass.async_block_till_done()
-
-    with patch(
-        "custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event"
-    ) as mock_send_event:
-        now = now + timedelta(minutes=10)
-        vtherm._set_now(now)
-        await send_temperature_change_event(vtherm, 26, now, False)
-
-        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-        # VTherm should have been stopped
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-
-    # 3. set enable to false
-    now = now + timedelta(minutes=5)
-    vtherm._set_now(now)
-
-    with patch("custom_components.versatile_thermostat.base_thermostat.BaseThermostat.send_event") as mock_send_event:
-        enable_entity.turn_off()
-        await wait_for_local_condition(lambda: enable_entity.state == STATE_OFF, timeout=3.0, hass=hass)
-
-        # VTherm should be heating
-        assert vtherm.vtherm_hvac_mode == VThermHvacMode_HEAT
-        # In Eco
-        assert vtherm.target_temperature == 17.0
-        # We should have a message
-        assert mock_send_event.call_count == 2
-
-        mock_send_event.assert_has_calls(
-            [
-                call(
-                    event_type=EventType.AUTO_START_STOP_EVENT,
-                    data={
-                        "type": "start",
-                        "name": vtherm.name,
-                        "cause": "Auto start stop disabled",
-                        "hvac_mode": VThermHvacMode_HEAT,
-                        "saved_hvac_mode": VThermHvacMode_HEAT,
-                        "target_temperature": 17,
-                        "current_temperature": 26,
-                        "temperature_slope": 3.0,
-                        "accumulated_error": -2,
-                        "accumulated_error_threshold": 2,
-                    },
-                ),
-                call(
-                    EventType.HVAC_MODE_EVENT,
-                    {
-                        "hvac_mode": VThermHvacMode_HEAT,
-                    },
-                ),
-            ],
-            any_order=True,
+    """Regression test: COOL mode stopped in DRY keeps the AC preset temperature (comfort_ac)."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(FakeAutoStartStopFactory())
+    try:
+        config_entry = _build_over_climate_entry(use_window=False, use_presence=True)
+        await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT, VThermHvacMode_DRY],
         )
 
-    vtherm.remove_thermostat()
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
+        assert vtherm is not None
+        await set_all_climate_preset_temp(hass, vtherm, TEMPS, "overclimate")
+        manager: FakeAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, FakeAutoStartStopManager)
+        await manager.set_stop_mode(VThermHvacMode_DRY)
+
+        now = datetime.now(tz=get_tz(hass))
+        await send_presence_change_event(vtherm, True, False, now)
+        await send_temperature_change_event(vtherm, 27, now, True)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_COOL)
+        await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
+        await hass.async_block_till_done()
+
+        assert vtherm.target_temperature == 25.0
+        assert vtherm.hvac_mode == VThermHvacMode_COOL
+
+        now += timedelta(minutes=5)
+        vtherm._set_now(now)
+        manager.want_stop = True
+        await send_temperature_change_event(vtherm, 23, now, True)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_DRY, timeout=3.0, hass=hass)
+
+        assert vtherm.hvac_mode == VThermHvacMode_DRY
+        assert manager.is_auto_stop_detected is True
+        assert vtherm.target_temperature == 25.0
+
+        await hass.async_block_till_done()
+        assert vtherm.hvac_mode == VThermHvacMode_DRY
+        assert vtherm.target_temperature == 25.0
+
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
 
 
-async def test_auto_start_stop_dry_stop_mode_uses_ac_preset_temp(hass: HomeAssistant, skip_hass_states_is_state):
-    """Regression test: with an AC-mode over_climate VTherm running in COOL mode and a
-    DRY auto-start/stop stop mode, when the stop conditions are reached the VTherm must
-    switch to DRY while keeping the AC preset temperature (comfort_ac).
-
-    Without the fix, find_preset_temp() falls back to the heating preset while in DRY
-    (because vtherm_hvac_mode is DRY, not COOL), so the effective target temperature
-    changes (comfort_ac -> comfort). That target change re-triggers reset_switch_delay,
-    which flips the auto-stop decision and produces an infinite DRY <-> COOL loop.
-    """
-
-    # The temperatures to set
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    # The underlying must support DRY so that the dry stop mode can be applied
-    await create_and_register_mock_climate(
-        hass,
-        "mock_climate",
-        "mock_climate",
-        {},
-        hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT, VThermHvacMode_DRY],
-    )
-
-    vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
-
-    assert vtherm is not None
-
-    # Initialize all temps
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-
-    # Ensure the auto-start/stop enable switch has finished restoring its
-    # persisted state before we start driving the auto-stop logic
-    enable_entity = search_entity(
-        hass, "switch.overclimate_enable_auto_start_stop", SWITCH_DOMAIN
-    )
-    assert enable_entity is not None
-    assert enable_entity.state == STATE_ON
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    # Use DRY as the auto-start/stop stop mode — through the stop-mode select, as a
-    # user would. Setting it directly on the manager raced with the select entity:
-    # when that select finds its VTherm a little later (lookup retried every second)
-    # it pushes its own option (OFF) and silently overwrote DRY -> the VTherm then
-    # stopped to OFF instead of DRY (intermittent failure below, fork CI 2026-11-23).
-    stop_mode_select = search_entity(
-        hass, "select.overclimate_auto_start_stop_stop_mode", SELECT_DOMAIN
-    )
-    assert stop_mode_select is not None
-    await stop_mode_select.async_select_option(AUTO_START_STOP_STOP_MODE_DRY)
-    await hass.async_block_till_done()
-    assert vtherm.auto_start_stop_manager._stop_mode == AUTO_START_STOP_STOP_MODE_DRY
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    # 1. Set mode to Cool and preset to Comfort -> AC comfort preset (25.0)
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 27, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_COOL)
-    await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
-    await hass.async_block_till_done()
-
-    assert vtherm.target_temperature == 25.0
-    assert vtherm.hvac_mode == VThermHvacMode_COOL
-
-    # 2. Set current temperature to 25 (== target) 5 min later -> no change
-    now = now + timedelta(minutes=5)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    vtherm._set_now(now)
-    await send_temperature_change_event(vtherm, 25, now, True)
-    await hass.async_block_till_done()
-    assert vtherm.hvac_mode == VThermHvacMode_COOL
-
-    # 3. Set current temperature to 23 (below target) 5 min later -> should stop to DRY
-    now = now + timedelta(minutes=5)
-    vtherm._set_now(now)
-    await send_temperature_change_event(vtherm, 23, now, True)
-    await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_DRY, timeout=3.0, hass=hass)
-
-    # VTherm must have switched to DRY (the configured stop mode)
-    assert vtherm.hvac_mode == VThermHvacMode_DRY
-    assert vtherm.auto_start_stop_manager.is_auto_stop_detected is True
-
-    # THE KEY ASSERTION: while in DRY, the effective target temperature must remain the
-    # AC comfort preset (25.0), not the heating comfort preset (19.0). This is what
-    # prevents the reset_switch_delay-induced DRY <-> COOL oscillation.
-    assert vtherm.target_temperature == 25.0, f"While in DRY stop mode, target temperature should remain at AC comfort preset " f"(25.0) but got {vtherm.target_temperature}."
-
-    # 4. The state must be stable: re-evaluating must not flip back to COOL
-    await hass.async_block_till_done()
-    assert vtherm.hvac_mode == VThermHvacMode_DRY
-    assert vtherm.auto_start_stop_manager.is_auto_stop_detected is True
-    assert vtherm.target_temperature == 25.0
-
-    vtherm.remove_thermostat()
-
-
-async def test_auto_start_stop_is_auto_stop_detected_respects_enabled(
-    hass: HomeAssistant,
+async def test_auto_start_stop_cool_activity_window_keeps_auto_stop(
+    hass: HomeAssistant, skip_hass_states_is_state
 ):
-    """Regression test: is_auto_stop_detected must return False when auto-start/stop is
-    disabled, even if _is_auto_stop_detected is True internally (stale from a previous
-    enabled run or from the startup race where _is_auto_start_stop_enabled is briefly
-    True before the enable-switch entity restores its persisted state).
+    """COOL + ACTIVITY preset keeps auto-stop and AC target across window open/close."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(FakeAutoStartStopFactory())
+    try:
+        config_entry = _build_over_climate_entry(use_window=True, use_motion=True, use_presence=True)
+        await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT],
+        )
 
-    Without the fix, calculate_current_state in state_manager would see
-    is_auto_stop_detected=True and set hvac_mode=OFF even though the user had
-    disabled auto-start/stop — causing the underlying climate to be turned off
-    unexpectedly after HA restart (observed with over_climate + native_preset_mode).
-    """
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
+        assert vtherm is not None
+        await set_all_climate_preset_temp(hass, vtherm, TEMPS, "overclimate")
+        manager: FakeAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, FakeAutoStartStopManager)
 
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId2",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: False,
-            CONF_UNDERLYING_LIST: ["climate.mock_climate2"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_NONE,
-            CONF_AC_MODE: False,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    await create_and_register_mock_climate(
-        hass, "mock_climate2", "mock_climate2", {},
-        hvac_modes=["off", "cool", "heat"]
-    )
-
-    vtherm: ThermostatOverClimate = await create_thermostat(
-        hass, config_entry, "climate.overclimate2"
-    )
-    assert vtherm is not None
-
-    manager = vtherm.auto_start_stop_manager
-    assert manager is not None
-
-    # Simulate the startup race: _is_auto_start_stop_enabled was briefly True
-    # (from post_init) and the algorithm already set _is_auto_stop_detected=True,
-    # but the enable-switch has since restored to disabled (False).
-    manager._is_auto_stop_detected = True
-    manager._is_auto_start_stop_enabled = False
-
-    # is_auto_stop_detected must hide the stale internal flag when disabled
-    assert not manager.is_auto_stop_detected, (
-        "is_auto_stop_detected should be False when _is_auto_start_stop_enabled=False, "
-        "even if _is_auto_stop_detected=True internally"
-    )
-    assert not manager.is_detected
-
-    # With enabled=True the flag should be visible again
-    manager._is_auto_start_stop_enabled = True
-    assert manager.is_auto_stop_detected
-    assert manager.is_detected
-
-    vtherm.remove_thermostat()
-
-
-def _enable_flag_config_entry(name: str, unique: str, underlying: str) -> MockConfigEntry:
-    return MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id=unique,
-        data={
-            CONF_NAME: name,
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: False,
-            CONF_USE_MOTION_FEATURE: False,
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: False,
-            CONF_UNDERLYING_LIST: [f"climate.{underlying}"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_NONE,
-            CONF_AC_MODE: False,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-
-async def test_auto_start_stop_enable_flag_survives_reinit(hass: HomeAssistant):
-    """Regression (fork): post_init runs again on every reinit (options change). It
-    used to reset _is_auto_start_stop_enabled to False, so auto-start/stop was
-    silently disabled while the enable switch still showed ON."""
-    await create_and_register_mock_climate(hass, "mock_climate3", "mock_climate3", {}, hvac_modes=["off", "cool", "heat"])
-    vtherm: ThermostatOverClimate = await create_thermostat(hass, _enable_flag_config_entry("overClimate3", "overClimateUniqueId3", "mock_climate3"), "climate.overclimate3")
-    assert vtherm is not None
-    manager = vtherm.auto_start_stop_manager
-
-    # The switch (default ON for a FAST level) must get its value to the manager —
-    # whether it found the VTherm when it was added or only later.
-    await wait_for_local_condition(lambda: manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    manager.post_init(vtherm._entry_infos)  # what a reinit does
-    assert manager._is_auto_start_stop_enabled, "post_init must not reset the enable flag the switch set"
-
-    vtherm.remove_thermostat()
-
-
-async def test_auto_start_stop_switch_pushes_state_when_vtherm_found_late(hass: HomeAssistant):
-    """Regression (fork): when the enable switch is added before its VTherm is
-    registered (platforms set up in parallel), update_my_state_and_vtherm() cannot
-    reach the manager. The switch must push its restored value once the VTherm is
-    found (my_climate_is_initialized), or the flag stays False forever."""
-    await create_and_register_mock_climate(hass, "mock_climate4", "mock_climate4", {}, hvac_modes=["off", "cool", "heat"])
-    vtherm: ThermostatOverClimate = await create_thermostat(hass, _enable_flag_config_entry("overClimate4", "overClimateUniqueId4", "mock_climate4"), "climate.overclimate4")
-    assert vtherm is not None
-    manager = vtherm.auto_start_stop_manager
-    switch = search_entity(hass, "switch.overclimate4_enable_auto_start_stop", SWITCH_DOMAIN)
-    assert switch is not None and switch.is_on
-
-    # Replay "switch restored, VTherm not found yet": flag lost, no climate cached
-    manager._is_auto_start_stop_enabled = False
-    switch._my_climate = None
-
-    # The base entity's lookup (retried every second) finds the VTherm
-    assert switch.my_climate is vtherm
-    await wait_for_local_condition(lambda: manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    vtherm.remove_thermostat()
-
-
-async def test_auto_start_stop_cool_activity_window_keeps_auto_stop(hass: HomeAssistant, skip_hass_states_is_state):
-    temps = {
-        "frost": 7.0,
-        "eco": 17.0,
-        "comfort": 19.0,
-        "boost": 21.0,
-        "eco_ac": 27.0,
-        "comfort_ac": 25.0,
-        "boost_ac": 23.0,
-        "frost_away": 7.1,
-        "eco_away": 17.1,
-        "comfort_away": 19.1,
-        "boost_away": 21.1,
-        "eco_ac_away": 27.1,
-        "comfort_ac_away": 25.1,
-        "boost_ac_away": 23.1,
-    }
-
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="TheOverClimateMockName",
-        unique_id="overClimateUniqueId",
-        data={
-            CONF_NAME: "overClimate",
-            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
-            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
-            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
-            CONF_CYCLE_MIN: 5,
-            CONF_TEMP_MIN: 15,
-            CONF_TEMP_MAX: 30,
-            CONF_USE_WINDOW_FEATURE: True,
-            CONF_WINDOW_SENSOR: "binary_sensor.window_sensor",
-            CONF_WINDOW_DELAY: 10,
-            CONF_USE_MOTION_FEATURE: True,
-            CONF_MOTION_SENSOR: "binary_sensor.mock_motion_sensor",
-            CONF_MOTION_DELAY: 10,
-            CONF_MOTION_OFF_DELAY: 30,
-            CONF_MOTION_PRESET: "comfort",
-            CONF_NO_MOTION_PRESET: "eco",
-            CONF_USE_POWER_FEATURE: False,
-            CONF_USE_AUTO_START_STOP_FEATURE: True,
-            CONF_USE_PRESENCE_FEATURE: True,
-            CONF_PRESENCE_SENSOR: "binary_sensor.presence_sensor",
-            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
-            CONF_MINIMAL_ACTIVATION_DELAY: 30,
-            CONF_MINIMAL_DEACTIVATION_DELAY: 0,
-            CONF_SAFETY_DELAY_MIN: 5,
-            CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_TURBO,
-            CONF_AC_MODE: True,
-            CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-        },
-    )
-
-    await create_and_register_mock_climate(hass, "mock_climate", "mock_climate", {}, hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_COOL, VThermHvacMode_HEAT])
-
-    vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
-    assert vtherm is not None
-
-    await set_all_climate_preset_temp(hass, vtherm, temps, "overclimate")
-    # the switch's value must have reached the MANAGER too, not only the switch's own HA state: flipping the flag runs refresh_state(), and a late flip injects an extra auto-start/stop calculation into the test (fork CI 2026-11-23)
-    await wait_for_local_condition(lambda: vtherm.auto_start_stop_manager._is_auto_start_stop_enabled, timeout=3.0, hass=hass)
-
-    tz = get_tz(hass)  # pylint: disable=invalid-name
-    now: datetime = datetime.now(tz=tz)
-
-    await send_window_change_event(vtherm, False, False, now, False)
-    await send_presence_change_event(vtherm, True, False, now)
-    await send_temperature_change_event(vtherm, 29, now, True)
-    await vtherm.async_set_hvac_mode(VThermHvacMode_COOL)
-    await vtherm.async_set_preset_mode(VThermPreset.ACTIVITY)
-    await hass.async_block_till_done()
-
-    assert vtherm.hvac_mode == VThermHvacMode_COOL
-    assert vtherm.target_temperature == 27.0
-
-    now = now + timedelta(minutes=5)
-    vtherm.auto_start_stop_manager._auto_start_stop_algo._accumulated_error = 0
-    vtherm._set_now(now)
-    await send_temperature_change_event(vtherm, 27, now, True)
-    await hass.async_block_till_done()
-    assert vtherm.hvac_mode == VThermHvacMode_COOL
-
-    now = now + timedelta(minutes=5)
-    vtherm._set_now(now)
-    await send_temperature_change_event(vtherm, 25, now, True)
-    await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
-
-    assert vtherm.hvac_mode == VThermHvacMode_OFF
-    assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-    assert vtherm.auto_start_stop_manager.is_auto_stop_detected is True
-    assert vtherm.target_temperature == 27.0
-
-    now = now + timedelta(minutes=2)
-    with patch("homeassistant.helpers.condition.state", return_value=True):
-        vtherm._set_now(now)
-        try_function = await send_window_change_event(vtherm, True, False, now, sleep=False)
-        await try_function(None)
+        now = datetime.now(tz=get_tz(hass))
+        await send_window_change_event(vtherm, False, False, now, False)
+        await send_presence_change_event(vtherm, True, False, now)
+        await send_temperature_change_event(vtherm, 29, now, True)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_COOL)
+        await vtherm.async_set_preset_mode(VThermPreset.ACTIVITY)
         await hass.async_block_till_done()
 
-        assert vtherm.window_state == STATE_ON
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION
-
-    now = now + timedelta(minutes=1)
-    with patch("homeassistant.helpers.condition.state", return_value=True):
-        vtherm._set_now(now)
-        try_function = await send_window_change_event(vtherm, False, True, now, sleep=False)
-        await try_function(None)
-        await hass.async_block_till_done()
-
-        assert vtherm.window_state == STATE_OFF
-        assert vtherm.hvac_mode == VThermHvacMode_OFF
-        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
-        assert vtherm.auto_start_stop_manager.is_auto_stop_detected is True
+        assert vtherm.hvac_mode == VThermHvacMode_COOL
         assert vtherm.target_temperature == 27.0
 
-    vtherm.remove_thermostat()
+        now += timedelta(minutes=5)
+        vtherm._set_now(now)
+        manager.want_stop = True
+        await send_temperature_change_event(vtherm, 25, now, True)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
+
+        assert vtherm.hvac_mode == VThermHvacMode_OFF
+        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
+        assert manager.is_auto_stop_detected is True
+        assert vtherm.target_temperature == 27.0
+
+        now += timedelta(minutes=2)
+        with patch("homeassistant.helpers.condition.state", return_value=True):
+            vtherm._set_now(now)
+            try_function = await send_window_change_event(vtherm, True, False, now, sleep=False)
+            await try_function(None)
+            await hass.async_block_till_done()
+
+            assert vtherm.window_state == STATE_ON
+            assert vtherm.hvac_mode == VThermHvacMode_OFF
+            assert vtherm.hvac_off_reason == HVAC_OFF_REASON_WINDOW_DETECTION
+
+        now += timedelta(minutes=1)
+        with patch("homeassistant.helpers.condition.state", return_value=True):
+            vtherm._set_now(now)
+            try_function = await send_window_change_event(vtherm, False, True, now, sleep=False)
+            await try_function(None)
+            await hass.async_block_till_done()
+
+            assert vtherm.window_state == STATE_OFF
+            assert vtherm.hvac_mode == VThermHvacMode_OFF
+            assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
+            assert manager.is_auto_stop_detected is True
+            assert vtherm.target_temperature == 27.0
+
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
+
+
+async def test_auto_start_stop_stop_mode_transitions(
+    hass: HomeAssistant, skip_hass_states_is_state
+):
+    """Switching stop_mode (fan_only -> off -> dry) and releasing auto-stop updates hvac_mode and reasons."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(FakeAutoStartStopFactory())
+    try:
+        config_entry = _build_over_climate_entry(use_window=False, use_presence=False)
+        await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[
+                VThermHvacMode_OFF,
+                VThermHvacMode_COOL,
+                VThermHvacMode_HEAT,
+                VThermHvacMode_FAN_ONLY,
+                VThermHvacMode_DRY,
+            ],
+        )
+
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, config_entry, "climate.overclimate")
+        assert vtherm is not None
+        base_temps = {k: v for k, v in TEMPS.items() if not k.endswith("_away")}
+        await set_all_climate_preset_temp(hass, vtherm, base_temps, "overclimate")
+        manager: FakeAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, FakeAutoStartStopManager)
+
+        now = datetime.now(tz=get_tz(hass))
+        await send_temperature_change_event(vtherm, 18, now, True)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
+        await vtherm.async_set_preset_mode(VThermPreset.COMFORT)
+        await hass.async_block_till_done()
+        assert vtherm.hvac_mode == VThermHvacMode_HEAT
+
+        # 1. Stop with fan_only
+        await manager.set_stop_mode(VThermHvacMode_FAN_ONLY)
+        now += timedelta(minutes=5)
+        vtherm._set_now(now)
+        manager.want_stop = True
+        await send_temperature_change_event(vtherm, 21, now, False)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_FAN_ONLY, timeout=3.0, hass=hass)
+
+        assert manager.is_auto_stop_detected is True
+        assert vtherm.hvac_mode == VThermHvacMode_FAN_ONLY
+        assert vtherm.hvac_off_reason is None
+        assert vtherm.hvac_mode_reason == HVAC_MODE_REASON_AUTO_START_STOP_FAN_ONLY
+
+        # 2. Switch stop mode to off while stopped
+        await manager.set_stop_mode(VThermHvacMode_OFF)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_OFF, timeout=3.0, hass=hass)
+        assert vtherm.hvac_off_reason == HVAC_OFF_REASON_AUTO_START_STOP
+        assert vtherm.hvac_mode_reason == HVAC_OFF_REASON_AUTO_START_STOP
+
+        # 3. Switch stop mode to dry while stopped
+        await manager.set_stop_mode(VThermHvacMode_DRY)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_DRY, timeout=3.0, hass=hass)
+        assert vtherm.hvac_off_reason is None
+        assert vtherm.hvac_mode_reason == HVAC_MODE_REASON_AUTO_START_STOP_DRY
+
+        # 4. Release auto-stop -> resume HEAT
+        now += timedelta(minutes=20)
+        vtherm._set_now(now)
+        manager.want_stop = False
+        await send_temperature_change_event(vtherm, 18, now, True)
+        await wait_for_local_condition(lambda: vtherm.hvac_mode == VThermHvacMode_HEAT, timeout=3.0, hass=hass)
+
+        assert manager.is_auto_stop_detected is False
+        assert vtherm.hvac_mode == VThermHvacMode_HEAT
+        assert vtherm.hvac_off_reason is None
+        assert vtherm.hvac_mode_reason is None
+
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
+
+
+class _TargetReactiveAutoStartStopManager(FakeAutoStartStopManager):
+    """Test double mirroring vtherm_auto_start_stop: reacts to effective target_temperature
+    and triggers async_request_state_refresh() inside refresh_state() on every transition."""
+
+    def __init__(self, thermostat, stop_below_target: float = 15.0) -> None:
+        super().__init__(thermostat)
+        self.stop_below_target = stop_below_target
+        self.refresh_calls = 0
+        self.transitions = 0
+        self.force_decision: bool | None = None
+
+    async def refresh_state(self) -> bool:
+        self.refresh_calls += 1
+        if self.force_decision is not None:
+            detected = self.force_decision
+        else:
+            target = self._vtherm.target_temperature
+            detected = target is not None and target <= self.stop_below_target
+        changed = detected != self._stopped
+        self._stopped = detected
+        if changed:
+            self.transitions += 1
+            await self._vtherm.async_request_state_refresh()
+        return detected
+
+
+class _TargetReactiveAutoStartStopFactory:
+    """Factory registering _TargetReactiveAutoStartStopManager under the auto_start_stop slot."""
+
+    name = CONF_AUTO_START_STOP_STABLE_NAME
+
+    def __init__(self, stop_below_target: float = 15.0) -> None:
+        self._stop_below_target = stop_below_target
+
+    def supports(self, thermostat) -> bool:
+        return getattr(thermostat, "is_over_climate", False)
+
+    def create(self, thermostat) -> _TargetReactiveAutoStartStopManager:
+        return _TargetReactiveAutoStartStopManager(thermostat, stop_below_target=self._stop_below_target)
+
+
+def _build_over_climate_power_entry() -> MockConfigEntry:
+    """Build an over_climate entry with power management enabled (central power config)."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="TheOverClimatePowerMockName",
+        unique_id="uniqueIdOverClimatePower",
+        data={
+            CONF_NAME: "overClimate",
+            CONF_TEMP_SENSOR: "sensor.mock_temp_sensor",
+            CONF_THERMOSTAT_TYPE: CONF_THERMOSTAT_CLIMATE,
+            CONF_EXTERNAL_TEMP_SENSOR: "sensor.mock_ext_temp_sensor",
+            CONF_CYCLE_MIN: 5,
+            CONF_TEMP_MIN: 15,
+            CONF_TEMP_MAX: 30,
+            CONF_USE_WINDOW_FEATURE: False,
+            CONF_USE_MOTION_FEATURE: False,
+            CONF_USE_POWER_FEATURE: True,
+            CONF_USE_PRESENCE_FEATURE: False,
+            CONF_USE_CENTRAL_BOILER_FEATURE: False,
+            CONF_USE_MAIN_CENTRAL_CONFIG: True,
+            CONF_USE_POWER_CENTRAL_CONFIG: True,
+            CONF_UNDERLYING_LIST: ["climate.mock_climate"],
+            CONF_AC_MODE: False,
+            CONF_AUTO_REGULATION_MODE: CONF_AUTO_REGULATION_STRONG,
+            CONF_AUTO_REGULATION_DTEMP: 0.5,
+            CONF_AUTO_REGULATION_PERIOD_MIN: 1,
+            CONF_DEVICE_POWER: 1000,
+            CONF_POWER_UNIT: POWER_UNIT_WATT,
+            CONF_PRESET_POWER: 13.0,
+        },
+    )
+
+
+@pytest.mark.parametrize("expected_lingering_tasks", [True])
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_overpowering_does_not_trigger_auto_stop_or_clear_shedding(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    init_central_config,
+    expected_lingering_tasks,
+    expected_lingering_timers,
+):
+    """During overpowering, auto_start_stop must not evaluate power_temp, reset its delay,
+    or turn the VTherm off and cancel shedding; only explicit requested OFF clears overpowering."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(_TargetReactiveAutoStartStopFactory(stop_below_target=15.0))
+    try:
+        mock_climate = await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_HEAT],
+            hvac_action=HVACAction.HEATING,
+            hvac_mode=VThermHvacMode_HEAT,
+        )
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, _build_over_climate_power_entry(), "climate.overclimate")
+        base_temps = {k: v for k, v in TEMPS.items() if not k.endswith("_away") and not k.endswith("_ac")}
+        await set_all_climate_preset_temp(hass, vtherm, base_temps, "overclimate")
+        manager: _TargetReactiveAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, _TargetReactiveAutoStartStopManager)
+
+        now = datetime.now(tz=get_tz(hass))
+        api._set_now(now)
+        await send_temperature_change_event(vtherm, 20.0, now, False)
+        await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
+        await vtherm.async_set_preset_mode(VThermPreset.BOOST)
+        await hass.async_block_till_done()
+
+        assert vtherm.hvac_mode == VThermHvacMode_HEAT
+        assert vtherm.preset_mode == VThermPreset.BOOST
+        assert vtherm.target_temperature == 21.0
+
+        side_effects = SideEffects(
+            {
+                "sensor.mock_power_sensor": State("sensor.mock_power_sensor", 16856),
+                "sensor.mock_max_power_sensor": State("sensor.mock_max_power_sensor", 16000),
+            },
+            State("unknown.entity_id", "unknown"),
+        )
+        resets_before = manager.reset_switch_delay_calls
+
+        with patch("homeassistant.core.StateMachine.get", side_effect=side_effects.get_side_effects()), patch.object(
+            ThermostatOverClimate, "is_device_active", new_callable=PropertyMock, return_value=True
+        ):
+            now += timedelta(seconds=30)
+            api._set_now(now)
+            await send_power_change_event(vtherm, 16856, now)
+            await send_max_power_change_event(vtherm, 16000, now)
+            await api.central_power_manager._do_immediate_shedding()
+            await hass.async_block_till_done()
+
+            assert vtherm.power_manager.is_overpowering_detected is True
+            assert vtherm.hvac_mode == VThermHvacMode_HEAT
+            assert vtherm.preset_mode == VThermPreset.POWER
+            assert vtherm.target_temperature == 14.0
+            assert manager.is_auto_stop_detected is False
+            # Entering POWER preset must not reset auto_start_stop switch delay
+            assert manager.reset_switch_delay_calls == resets_before
+
+            # Subsequent temperature update & control cycle while shed must not invoke auto_start_stop
+            refreshes_after_shed = manager.refresh_calls
+            now += timedelta(minutes=2)
+            api._set_now(now)
+            await send_temperature_change_event(vtherm, 21.8, now, False)
+            await vtherm.async_control_heating(timestamp=now)
+            await hass.async_block_till_done()
+
+            assert manager.refresh_calls == refreshes_after_shed
+            assert vtherm.power_manager.is_overpowering_detected is True
+            assert vtherm.hvac_mode == VThermHvacMode_HEAT
+            assert vtherm.preset_mode == VThermPreset.POWER
+            assert vtherm.target_temperature == 14.0
+            assert mock_climate.hvac_mode == VThermHvacMode_HEAT
+
+            # Explicit user turn-off (requested_state -> OFF) must still clear overpowering
+            await vtherm.async_set_hvac_mode(VThermHvacMode_OFF)
+            await hass.async_block_till_done()
+            assert vtherm.hvac_mode == VThermHvacMode_OFF
+            assert vtherm.power_manager.is_overpowering_detected is False
+            assert vtherm.preset_mode == VThermPreset.BOOST
+
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
+
+
+@pytest.mark.parametrize("expected_lingering_tasks", [True])
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_auto_start_shed_by_overpowering_does_not_loop_or_send_stale_temperature(
+    hass: HomeAssistant,
+    skip_hass_states_is_state,
+    init_central_config,
+    expected_lingering_tasks,
+    expected_lingering_timers,
+):
+    """When auto_start_stop restarts an off over_climate VTherm and check_overpowering()
+    refuses startup (SHED), VTherm must reconcile into POWER without looping or sending
+    set_temperature to the off underlying, and must restart it once power returns."""
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    api.register_feature_manager(_TargetReactiveAutoStartStopFactory(stop_below_target=15.0))
+    try:
+        mock_climate = await create_and_register_mock_climate(
+            hass,
+            "mock_climate",
+            "mock_climate",
+            {},
+            hvac_modes=[VThermHvacMode_OFF, VThermHvacMode_HEAT],
+            hvac_action=HVACAction.IDLE,
+            hvac_mode=VThermHvacMode_OFF,
+        )
+        vtherm: ThermostatOverClimate = await create_thermostat(hass, _build_over_climate_power_entry(), "climate.overclimate")
+        base_temps = {k: v for k, v in TEMPS.items() if not k.endswith("_away") and not k.endswith("_ac")}
+        await set_all_climate_preset_temp(hass, vtherm, base_temps, "overclimate")
+        manager: _TargetReactiveAutoStartStopManager = vtherm.auto_start_stop_manager
+        assert isinstance(manager, _TargetReactiveAutoStartStopManager)
+
+        now = datetime.now(tz=get_tz(hass))
+        api._set_now(now)
+        await send_temperature_change_event(vtherm, 22.0, now, False)
+
+        # Put VTherm in HEAT + BOOST, then stop it via auto_start_stop
+        manager.force_decision = True
+        await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
+        await vtherm.async_set_preset_mode(VThermPreset.BOOST)
+        await vtherm.async_control_heating(timestamp=now)
+        await hass.async_block_till_done()
+
+        assert vtherm.requested_state.hvac_mode == VThermHvacMode_HEAT
+        assert vtherm.hvac_mode == VThermHvacMode_OFF
+        assert manager.is_auto_stop_detected is True
+        assert mock_climate.hvac_mode == VThermHvacMode_OFF
+
+        # Power budget cannot accommodate starting the 1000 W climate (7615 + 1000 >= 8000)
+        high_power = SideEffects(
+            {
+                "sensor.mock_power_sensor": State("sensor.mock_power_sensor", 7615),
+                "sensor.mock_max_power_sensor": State("sensor.mock_max_power_sensor", 8000),
+            },
+            State("unknown.entity_id", "unknown"),
+        )
+        with patch("homeassistant.core.StateMachine.get", side_effect=high_power.get_side_effects()):
+            await send_power_change_event(vtherm, 7615, now)
+            await send_max_power_change_event(vtherm, 8000, now)
+            await hass.async_block_till_done()
+
+            # Switch manager back to target-reactive mode: at 21.0 it wants START (False),
+            # while at 14.0 it would want STOP (True).
+            manager.force_decision = None
+            manager.transitions = 0
+            update_count_before = vtherm._update_states_counter
+
+            with patch(
+                "custom_components.versatile_thermostat.underlyings.UnderlyingClimate.set_temperature",
+                wraps=vtherm._underlyings[0].set_temperature,
+            ) as spy_set_temp:
+                now += timedelta(minutes=2)
+                api._set_now(now)
+                await vtherm.async_control_heating(timestamp=now)
+                await hass.async_block_till_done()
+
+                # Must terminate cleanly with no loop and no set_temperature to the off underlying
+                assert manager.transitions == 1
+                assert vtherm._update_states_counter - update_count_before <= 2
+                assert spy_set_temp.call_count == 0
+
+            assert vtherm.power_manager.is_overpowering_detected is True
+            assert vtherm.hvac_mode == VThermHvacMode_HEAT
+            assert vtherm.preset_mode == VThermPreset.POWER
+            assert vtherm.target_temperature == 14.0
+            assert mock_climate.hvac_mode == VThermHvacMode_OFF
+
+        # Power drops back within budget -> unshedding restores BOOST and turns underlying HEAT on
+        low_power = SideEffects(
+            {
+                "sensor.mock_power_sensor": State("sensor.mock_power_sensor", 5000),
+                "sensor.mock_max_power_sensor": State("sensor.mock_max_power_sensor", 8000),
+            },
+            State("unknown.entity_id", "unknown"),
+        )
+        with patch("homeassistant.core.StateMachine.get", side_effect=low_power.get_side_effects()):
+            now += timedelta(minutes=2)
+            api._set_now(now)
+            await send_power_change_event(vtherm, 5000, now)
+            await api.central_power_manager._do_immediate_shedding()
+            await hass.async_block_till_done()
+
+            assert vtherm.power_manager.is_overpowering_detected is False
+            assert vtherm.preset_mode == VThermPreset.BOOST
+            assert vtherm.target_temperature == 21.0
+            assert mock_climate.hvac_mode == VThermHvacMode_HEAT
+
+        vtherm.remove_thermostat()
+    finally:
+        api.unregister_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)

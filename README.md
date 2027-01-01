@@ -28,32 +28,21 @@ Versatile Thermostat UI Card (Available on [Github](https://github.com/jmcollin7
 # What's New?
 ![New](images/new-icon.png)
 
-## Release 12.0
+## Release 13.0.2
 
-- **Underlying tracking leaves the core**: the `Follow underlying temp change` switch of `over_climate` thermostats and the tracking logic it drove are removed. The feature is provided by the [vtherm_follow_device_changes](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_follow_device_changes) plugin, which adds a switch to each `over_climate` thermostat with dedicated plugin settings or covered by the plugin's global settings. Global settings provide defaults; they do not have a master switch.
-- **Existing automations keep working**: the plugin takes over the entity identifier of the switch previously published by the core, so the automations and scripts that use it need no change.
+- **Power shedding and auto-start/stop loop fix (`over_climate`)**: prevents premature shedding cancellation and re-entrant command loops when power shedding (`overpowering`) is active with `vtherm_auto_start_stop`; overpowering is cleared only when power returns within limits or when the requested mode is `off`/`sleep`, auto-start/stop is suspended during shedding, and shed underlyings do not receive `set_temperature` commands while off.
+- **Orphaned follow-underlying switch cleanup**: obsolete core `switch.<thermostat>_follow_underlying_temp_change` entries are removed from the entity registry on setup; plugin-owned switches are left unchanged.
+- **Auto-start/stop leaves the core**: the built-in auto-start/stop feature is removed — its configuration step and menu entry, its algorithm, and the enable switch and stop-mode selector it published. Auto-start/stop is provided by the [vtherm_auto_start_stop](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_auto_start_stop) plugin, which becomes the only way to use it.
+- **Auto-fan leaves the core**: the built-in auto-fan feature, its configuration and the `versatile_thermostat.set_auto_fan_mode` action are removed. Auto-fan is provided by the [vtherm_auto_fan_extended](https://github.com/jmcollin78/vtherm_auto_fan_extended) plugin.
+- **Heating failure detection leaves the core**: the built-in feature, its configuration and its sensor are removed. It is provided by the [vtherm_heating_failure_detection](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_heating_failure_detection) plugin. The entity ID of the former sensor, including any custom name, may change.
+- **Install and configure the plugins**: each plugin is installed separately, then configured for the thermostats it covers.
+- **Existing installations are migrated**: existing auto-start/stop installations migrate automatically: obsolete configuration keys are dropped and orphaned core entities are removed from the entity registry, so the plugin recreates its controls under the same entity identifiers. Cards, automations and scripts that use them need no change.
+- **Migration and data loss**: auto-fan and heating failure detection settings are deleted and **not** migrated to the plugins: configure the plugins again, and update automations that reference the removed entities or the removed action.
+- **The core keeps what the plugin, the cards and the diagnostics read**: a stopped thermostat still reports its auto-start/stop reason, and the `is_auto_start_stop_configured` and `auto_start_stop_manager` attributes and the `versatile_thermostat_auto_start_stop_event` event are still published.
+- **Detection level**: the level stored by the core feature is not handed over. A thermostat that the plugin does not cover yet starts at the plugin's default level; set it in the plugin.
+- **`vtherm_dashboard` compatibility**: VTherm 13.0 is designed to work with `vtherm_dashboard` v0.5.0. Earlier versions of `vtherm_dashboard` may be incompatible.
 
-## Release 11.0
-
-- **Auto TPI rewritten** (see [Auto TPI](documentation/en/feature-autotpi.md)):
-  - Kint is learned over temperature-rise windows sized from the rise speed, towards a target speed set by the emitter's **heating time**. Noisy sensors or 0.1 °C steps no longer drive Kint downwards.
-  - Kext is learned once the room is stable near the setpoint, as a weighted average. The continuous Kext keeps a fixed smoothing and is used immediately by the regulation.
-  - The configuration keeps only the heating time and the continuous Kext. Heating capacity, bootstrap, learning type, advanced parameters, aggressiveness and cooling time are removed.
-  - Coefficients learned before may be wrong: a repair asks you to start a new learning session. The `auto_tpi_calibrate_capacity` action is removed.
-- **TPI thresholds**: the high and low thresholds act as a hysteresis on temperature only and no longer depend on the temperature slope.
-- **Features replaced by plugins**: four core features are replaced by plugins. The configuration forms say so and point to the plugins catalog; the existing configuration keeps working:
-  - auto-start/stop, by [vtherm_auto_start_stop](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_auto_start_stop),
-  - heating failure detection, by [vtherm_heating_failure_detection](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_heating_failure_detection),
-  - auto-fan, by [vtherm_auto_fan_extended](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_auto_fan_extended),
-  - following the underlying temperature changes (`Follow underlying temp change`), by [vtherm_follow_device_changes](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_follow_device_changes).
-- **Replaced features removed in early 2027**: these core features will disappear in early 2027. It matters to prepare for it by switching to the plugins now.
-- **VTherm Dashboard arrives**: [VTherm Dashboard](https://www.versatile-thermostat.org/en/plugins/#bontiv/vtherm_dashboard) adds a Versatile Thermostat page to the Home Assistant sidebar. It brings the whole-home overview, a detailed view of every thermostat and **all their configuration in one place**, with a preview of the effect of the settings before saving. It also centralises the configuration of every ecosystem plugin. Its goal is to eventually replace the current configuration flow (ConfigFlow).
-
-## Release 10.6
-
-- **Enriched LLM/MCP diagnostic tools** (see [LLM/MCP integration](documentation/en/feature-llm-mcp.md)): the readings exposed to the assistant include the central configuration and, for each _VTherm_, its inheritance groups; diagnostics distinguish central settings, effective values, central mode and boiler. Additional tools cover the diagnosis of a thermostat and the Recorder history in read-only mode.
-
-The release history is available [here](documentation/en/releases.md)
+The complete changelog is available [here](CHANGELOG.md)
 
 # 🍻 Thanks for the beers 🍻
 [!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/jmcollin78)
@@ -62,7 +51,7 @@ A big thank you to all my beer sponsors for their donations and encouragements. 
 
 # Native LLM/MCP integration
 
-VTherm integrates with Home Assistant's native LLM platform and exposes its tools through the official Home Assistant MCP Server. Assistants can list VTherms exposed to Assist, read their state and obtain structured diagnostics based on VTherm's own messages and reasons.
+VTherm integrates with Home Assistant's native LLM platform. The `llm_mode` YAML setting controls whether specialized tools and their instructions are available to both conversation agents and official MCP clients (default), to MCP clients only, or are disabled. Assistants can list VTherms exposed to Assist, read their state and obtain structured diagnostics based on VTherm's own messages and reasons.
 
 MCP reads include central-configuration presence and each VTherm's inheritance; diagnostics distinguish central settings, effective values, central mode and boiler participation, subject to read permissions.
 
@@ -112,21 +101,20 @@ The documentation is now divided into several pages for easier reading and searc
 11. [Presence management](documentation/en/feature-presence.md)
 12. [Motion management](documentation/en/feature-motion.md)
 13. [Power management](documentation/en/feature-power.md)
-14. [Auto start and stop](documentation/en/feature-auto-start-stop.md)
-15. [Centralized control of all VTherms](documentation/en/feature-central-mode.md)
-16. [Central heating control](documentation/en/feature-central-boiler.md)
-17. [Advanced aspects, security mode](documentation/en/feature-advanced.md)
-18. [Heating Failure Detection](documentation/en/feature-heating-failure-detection.md)
-19. [Self-regulation](documentation/en/self-regulation.md)
-20. [Auto TPI learning](documentation/en/feature-autotpi.md)
-21. [Algorithms](documentation/en/algorithms.md)
-22. [Lock / Unlock](documentation/en/feature-lock.md)
-23. [Temperature synchronisation](documentation/en/feature-sync_device_temp.md)
-24. [Timed preset](documentation/en/feature-timed-preset.md)
-25. [Reference documentation](documentation/en/reference.md)
-26. [Tuning examples](documentation/en/tuning-examples.md)
-27. [Troubleshooting](documentation/en/troubleshooting.md)
-28. [Release notes](documentation/en/releases.md)
+14. [Centralized control of all VTherms](documentation/en/feature-central-mode.md)
+15. [Central heating control](documentation/en/feature-central-boiler.md)
+16. [Advanced aspects, security mode](documentation/en/feature-advanced.md)
+17. [Heating Failure Detection plugin](https://www.versatile-thermostat.org/en/plugins/#jmcollin78/vtherm_heating_failure_detection)
+18. [Self-regulation](documentation/en/self-regulation.md)
+19. [Auto TPI learning](documentation/en/feature-autotpi.md)
+20. [Algorithms](documentation/en/algorithms.md)
+21. [Lock / Unlock](documentation/en/feature-lock.md)
+22. [Temperature synchronisation](documentation/en/feature-sync_device_temp.md)
+23. [Timed preset](documentation/en/feature-timed-preset.md)
+24. [Reference documentation](documentation/en/reference.md)
+25. [Tuning examples](documentation/en/tuning-examples.md)
+26. [Troubleshooting](documentation/en/troubleshooting.md)
+27. [Changelog](CHANGELOG.md)
 
 # Some results
 

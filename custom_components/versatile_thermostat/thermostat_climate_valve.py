@@ -25,7 +25,7 @@ from .valve_command import ValveCommandMixin
 from .const import *  # pylint: disable=wildcard-import, unused-wildcard-import
 from .commons import write_event_log
 from .external_demand import async_notify_external_command
-from .vtherm_hvac_mode import VThermHvacMode, VThermHvacMode_COOL, VThermHvacMode_HEAT, VThermHvacMode_OFF, VThermHvacMode_SLEEP
+from .vtherm_hvac_mode import VThermHvacMode, VThermHvacMode_COOL, VThermHvacMode_DRY, VThermHvacMode_FAN_ONLY, VThermHvacMode_HEAT, VThermHvacMode_OFF, VThermHvacMode_SLEEP
 
 # from .vtherm_central_api import VersatileThermostatAPI
 
@@ -304,15 +304,17 @@ class ThermostatOverClimateValve(ValveCommandMixin, ThermostatProp[UnderlyingCli
         if not force and not self.check_auto_regulation_period_min(self.now):
             return
 
-        # Don't send temperature if hvac_mode is off
-        if self.vtherm_hvac_mode != VThermHvacMode_OFF:
+        # Don't send temperature if hvac_mode is off, fan_only or dry
+        if self.vtherm_hvac_mode not in (VThermHvacMode_OFF, VThermHvacMode_FAN_ONLY, VThermHvacMode_DRY):
             for under in self._underlyings:
                 if not under.is_initialized:
                     continue
                 # Compare with the value the device really receives (adapted to its step and bounds),
                 # otherwise a target that is not a multiple of the device step is sent again on each cycle
                 target_temp = under.clamp_sent_value(self.target_temperature)
-                if target_temp != under.last_sent_temperature:
+                # A pending heat/cool travels with the setpoint, so it is sent even when the setpoint is unchanged:
+                # the device may have lost its setpoint while it was off
+                if target_temp != under.last_sent_temperature or under.is_mode_pending:
                     await under.set_temperature(
                         self.target_temperature,
                         self._attr_max_temp,
@@ -443,12 +445,6 @@ class ThermostatOverClimateValve(ValveCommandMixin, ThermostatProp[UnderlyingCli
         """
         write_event_log(_LOGGER, self, "Calling SERVICE_SET_HVAC_MODE_SLEEP")
         await self.async_set_hvac_mode(hvac_mode=VThermHvacMode_SLEEP)
-
-    @overrides
-    def choose_auto_fan_mode(self, auto_fan_mode: str):
-        """Force no auto_fan for climate with valve regulation"""
-        self._current_auto_fan_mode = CONF_AUTO_FAN_NONE
-        self._auto_activated_fan_mode = self._auto_deactivated_fan_mode = None
 
     @property
     def vtherm_type(self) -> str | None:
@@ -586,7 +582,7 @@ class ThermostatOverClimateValve(ValveCommandMixin, ThermostatProp[UnderlyingCli
 
                     # Turn on the underlying climate
                     for under in self._underlyings:
-                        await under.set_hvac_mode(HVACMode.HEAT)
+                        await under.set_hvac_mode(HVACMode.HEAT, command_cause=COMMAND_CAUSE_RECALIBRATION)
 
                     await asyncio.sleep(delay_seconds)
 

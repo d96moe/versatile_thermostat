@@ -36,6 +36,9 @@ upstream's and is deliberately left untouched for the same reason.
   the branch is past the latest tag.
 - **When to release** is decided against the latest `v*` tag, not "did this run
   merge anything", so a by-hand conflict resolution still gets released.
+- **13.x (merged by hand 2027-01-01):** upstream 13.0.0 moved auto-start/stop, heating failure
+  detection and auto-fan out of the core into plugins. The fork's auto-start/stop fixes were
+  dropped together with the removed code; the fork now only carries native_preset_mode and `ci/`.
 - Conflict scratch files go to a per-build `mktemp -d` dir (fixed `/tmp` names
   broke with "Permission denied" on 2026-11-02).
 - **Release version** = patch + 1 on the *higher* of the fork's pre-merge version

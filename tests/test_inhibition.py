@@ -205,7 +205,6 @@ def climate_entry(**extra) -> MockConfigEntry:
         CONF_AUTO_REGULATION_MODE: CONF_AUTO_REGULATION_STRONG,
         CONF_AUTO_REGULATION_DTEMP: 0.1,
         CONF_AUTO_REGULATION_PERIOD_MIN: 0,
-        CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_HIGH,
         CONF_AUTO_REGULATION_USE_DEVICE_TEMP: False,
         CONF_REPAIR_INCORRECT_STATE: True,
     }
@@ -859,6 +858,9 @@ async def test_entry_stop_is_sent_even_if_reported_off(hass: HomeAssistant, fake
     with spy_services([CLIMATE]) as spy:
         await inhibit(hass, vtherm, True)
         assert spy.services() == [("climate", "set_hvac_mode")]
+        # The command really asks for OFF, it is not an empty call to the right service
+        assert spy.calls[0][3]["hvac_mode"] == HVACMode.OFF
+        assert hass.states.get(CLIMATE).state == HVACMode.OFF
 
 
 async def test_valve_entry_stop_is_sent_even_if_reported_closed(hass: HomeAssistant, fake_temp_sensor, fake_ext_temp_sensor, fake_underlying_valve):
@@ -875,6 +877,9 @@ async def test_valve_entry_stop_is_sent_even_if_reported_closed(hass: HomeAssist
     with spy_services([VALVE]) as spy:
         await inhibit(hass, vtherm, True)
         assert spy.services() == [("number", "set_value")]
+        # The valve is really closed to 0 %, the reported value is only ignored
+        assert spy.calls[0][3]["value"] == 0
+        assert fake_underlying_valve.native_value == 0
 
 
 async def test_climate_delayed_resend_timer_is_blocked(hass: HomeAssistant, fake_temp_sensor, fake_ext_temp_sensor):
@@ -1000,7 +1005,8 @@ async def test_climate_valve_set_true_hold_seed_and_exit(hass: HomeAssistant, fa
         under_valve = vtherm._underlyings_valve_regulation[0]
         assert under_valve.bootstrap_diagnostics["seed_attempted_targets"] == [CLOSING]
         assert spy.calls[0][:3] == ("number", "set_value", CLOSING)
-        assert ("climate", "set_hvac_mode") in spy.services()
+        # the HEAT mode travels with the set_temperature of the exit, no separate set_hvac_mode
+        assert any(c[:2] == ("climate", "set_temperature") and c[3].get("hvac_mode") == "heat" for c in spy.calls)
         assert vtherm.inhibition_manager.command_gate == CommandGate.OPEN
         assert float(hass.states.get(OPENING).state) == under_valve.last_sent_opening_value
         assert float(hass.states.get(OPENING).state) != 70
@@ -1036,7 +1042,8 @@ async def test_climate_valve_restart_inhibited_unknown_degree_seeded_at_unset(ha
         assert vtherm.is_ready
         assert vtherm.is_inhibited is False
         assert vtherm.inhibition_manager.command_gate == CommandGate.OPEN
-        assert ("climate", "set_hvac_mode") in spy.services()
+        # the HEAT mode travels with the set_temperature of the exit, no separate set_hvac_mode
+        assert any(c[:2] == ("climate", "set_temperature") and c[3].get("hvac_mode") == "heat" for c in spy.calls)
 
 
 async def test_climate_valve_exit_off_closes_valve_opened_by_hand(hass: HomeAssistant, fake_temp_sensor, fake_ext_temp_sensor):
@@ -1219,7 +1226,7 @@ async def test_set_before_ready_defers_the_entry_stop(hass: HomeAssistant, fake_
 async def test_climate_swing_and_humidity_dropped_with_warning(hass: HomeAssistant, fake_temp_sensor, fake_ext_temp_sensor, caplog):
     """User settings outside the requested state are dropped with one warning per service"""
     await create_and_register_mock_climate(hass, "mock_climate", "MockClimateName", {}, swing_mode="on", swing_modes=["on", "off"], swing_horizontal_mode="on", swing_horizontal_modes=["on", "off"])
-    vtherm = await create_thermostat(hass, climate_entry(**{CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_NONE}), "climate.theoverclimatemockname", temps=PRESETS)
+    vtherm = await create_thermostat(hass, climate_entry(), "climate.theoverclimatemockname", temps=PRESETS)
     vtherm._set_now(datetime.now(tz=get_tz(hass)))
     await vtherm.async_set_hvac_mode(VThermHvacMode_HEAT)
     with spy_services([CLIMATE]) as spy:
@@ -1461,7 +1468,9 @@ async def test_climate_valve_change_during_exit_is_reconciled(hass: HomeAssistan
     vtherm, _, _, _ = await heating_climate_valve_vtherm(hass, fake_temp_sensor)
     await inhibit(hass, vtherm, True)
     with spy_services([CLIMATE, OPENING, CLOSING]) as spy:
-        spy.pause_on = ("climate", "set_hvac_mode")
+        # the HEAT mode of the exit travels with the set_temperature, so no set_hvac_mode call can be paused any more:
+        # pause the valve command that precedes it
+        spy.pause_on = ("number", "set_value")
         exit_task = hass.async_create_task(vtherm.async_unset_inhibition())
         await asyncio.wait_for(spy.paused.wait(), 5)
         other = hass.async_create_task(vtherm.async_set_temperature(temperature=25))
@@ -1471,6 +1480,9 @@ async def test_climate_valve_change_during_exit_is_reconciled(hass: HomeAssistan
         await hass.async_block_till_done()
     assert vtherm.target_temperature == 25
     assert hass.states.get(CLIMATE).attributes["temperature"] == 25
+    # the mock climate ignores the hvac_mode carried by set_temperature: the mode repair delivers it 2 s later
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+    await hass.async_block_till_done()
     assert hass.states.get(CLIMATE).state == HVACMode.HEAT
 
 
@@ -1639,22 +1651,3 @@ async def test_gate_closed_before_the_managers_start(hass: HomeAssistant, fake_t
         assert_inhibited(vtherm)
         assert spy.calls == []
     assert hass.states.get(SWITCH).state == STATE_ON
-
-
-async def test_second_startup_without_api_call_does_not_restore_again(hass: HomeAssistant, fake_temp_sensor, fake_ext_temp_sensor, fake_underlying_switch):
-    """Plain restore of a pending entry stop: sent once when ready; a second async_startup
-    (config entry update) does not restore the old snapshot again and does not resend it"""
-    await fake_underlying_switch.async_turn_on()
-    await hass.async_block_till_done()
-    with spy_services([SWITCH]) as spy:
-        vtherm = await start_switch_vtherm_with_restored_state(hass, fake_temp_sensor, inhibited_old_state(completed=False), spy)
-        await advance(hass, vtherm, 1)
-        assert spy.services() == [("switch", "turn_off")]
-
-        await fake_underlying_switch.async_turn_on()
-        await hass.async_block_till_done()
-        spy.reset()
-        await api(hass).init_vtherm_links(vtherm.unique_id)
-        await advance(hass, vtherm, 1, steps=3)
-        assert spy.calls == []
-        assert_inhibited(vtherm)

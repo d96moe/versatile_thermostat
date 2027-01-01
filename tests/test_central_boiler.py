@@ -100,7 +100,7 @@ async def test_central_boiler_power_threshold_uses_the_sensor_unit(
     hass: HomeAssistant,
 ) -> None:
     """A central kW value must be compared to a kW boiler threshold."""
-    central_boiler_manager = FeatureCentralBoilerManager(hass, MagicMock())
+    central_boiler_manager = FeatureCentralBoilerManager(hass, MagicMock(**{"get_central_boiler_decider.return_value": None}))
     central_boiler_manager._total_power_active_entity = MagicMock(
         native_value=1.5,
         native_unit_of_measurement=UnitOfPower.KILO_WATT,
@@ -115,6 +115,23 @@ async def test_central_boiler_power_threshold_uses_the_sensor_unit(
     central_boiler_manager._total_power_active_threshold_number_entity.native_value = 2.0
 
     assert central_boiler_manager.is_total_power_active_for_boiler_exceeded is False
+
+
+async def test_central_boiler_power_threshold_keeps_decimal_values(
+    hass: HomeAssistant,
+) -> None:
+    """A decimal kW threshold set on the number entity must not be truncated."""
+    central_boiler_manager = FeatureCentralBoilerManager(hass, MagicMock())
+    central_boiler_manager._total_power_active_threshold_number_entity = MagicMock(
+        native_value=0.2,
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+    )
+
+    assert central_boiler_manager.total_power_active_for_boiler_threshold == 0.2
+
+    central_boiler_manager._total_power_active_threshold_number_entity.native_value = 1.5
+
+    assert central_boiler_manager.total_power_active_for_boiler_threshold == 1.5
 
 
 async def test_boiler_power_threshold_restores_legacy_watts_in_kilowatts(
@@ -141,7 +158,7 @@ async def test_boiler_power_threshold_restores_legacy_watts_in_kilowatts(
 
 async def test_central_boiler_logs_missing_entities(hass: HomeAssistant, caplog):
     """The incomplete-manager warning names every entity that is not registered."""
-    manager = FeatureCentralBoilerManager(hass, MagicMock())
+    manager = FeatureCentralBoilerManager(hass, MagicMock(**{"get_central_boiler_decider.return_value": None}))
     manager._is_configured = True
     manager._nb_active_device_threshold_number_entity = MagicMock(entity_id="number.central_configuration_number_activation_threshold")
     manager._nb_active_device_number_entity = MagicMock(entity_id="sensor.central_configuration_number_of_active_devices_for_boiler")
@@ -585,6 +602,16 @@ async def test_update_central_boiler_state_multiple(
     assert boiler_binary_sensor.extra_state_attributes["central_boiler_manager"]["total_power_active_for_boiler"] == 0
     assert boiler_binary_sensor.extra_state_attributes["central_boiler_manager"]["total_power_active_for_boiler_threshold"] == 1000
 
+    async def wait_for_boiler(nb_active: int, boiler_state: str, total_power: int = 0):
+        """Wait until the boiler sensors reflect the expected active devices"""
+        await wait_for_local_condition(
+            lambda: api.central_boiler_manager.nb_active_device_for_boiler == nb_active
+            and nb_device_active_sensor.state == nb_active
+            and boiler_binary_sensor.state == boiler_state
+            and total_power_active_sensor.state == total_power,
+            hass=hass,
+        )
+
     #
     # 1. start a first heater
     #
@@ -592,8 +619,7 @@ async def test_update_central_boiler_state_multiple(
     await switch1.async_turn_on()
     switch1.async_write_ha_state()
     await hass.async_block_till_done()
-    # Wait for state event propagation
-    await asyncio.sleep(0.5)
+    await wait_for_boiler(1, STATE_OFF)
 
     assert entity.hvac_action == HVACAction.HEATING
     assert entity.device_actives == ["switch.switch1"]
@@ -622,9 +648,8 @@ async def test_update_central_boiler_state_multiple(
     assert switch2.is_on is False
     await switch2.async_turn_on()
     switch2.async_write_ha_state()
-    # Wait for state event propagation
     await hass.async_block_till_done()
-    await asyncio.sleep(0.5)
+    await wait_for_boiler(2, STATE_OFF)
 
     assert entity.hvac_action == HVACAction.HEATING
     assert entity.device_actives == ["switch.switch1", "switch.switch2"]
@@ -656,9 +681,8 @@ async def test_update_central_boiler_state_multiple(
     assert switch3.is_on is False
     await switch3.async_turn_on()
     switch3.async_write_ha_state()
-    # Wait for state event propagation
     await hass.async_block_till_done()
-    await asyncio.sleep(0.5)
+    await wait_for_boiler(3, STATE_ON)
 
     assert entity.hvac_action == HVACAction.HEATING
 
@@ -690,9 +714,8 @@ async def test_update_central_boiler_state_multiple(
     assert switch4.is_on is False
     await switch4.async_turn_on()
     switch4.async_write_ha_state()
-    # Wait for state event propagation
     await hass.async_block_till_done()
-    await asyncio.sleep(0.5)
+    await wait_for_boiler(4, STATE_ON)
 
     assert entity.hvac_action == HVACAction.HEATING
 
@@ -720,8 +743,8 @@ async def test_update_central_boiler_state_multiple(
     assert switch1.is_on is True
     await switch1.async_turn_off()
     switch1.async_write_ha_state()
-    # Wait for state event propagation
-    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    await wait_for_boiler(3, STATE_ON)
 
     assert entity.hvac_action == HVACAction.HEATING
 
@@ -749,8 +772,8 @@ async def test_update_central_boiler_state_multiple(
     assert switch4.is_on is True
     await switch4.async_turn_off()
     switch4.async_write_ha_state()
-    # Wait for state event propagation
-    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    await wait_for_boiler(2, STATE_OFF)
 
     assert entity.hvac_action == HVACAction.HEATING
 
@@ -789,8 +812,7 @@ async def test_update_central_boiler_state_multiple(
     switch3.async_write_ha_state()
 
     await send_temperature_change_event(entity, 20, now + timedelta(minutes=10))
-    # Wait for state event propagation
-    await asyncio.sleep(0.5)
+    await wait_for_boiler(2, STATE_ON, total_power=750)
 
     assert entity.hvac_action == HVACAction.HEATING
     # Circular offsets: cycle=300s, 4 underlyings, step=75s
@@ -1371,7 +1393,6 @@ async def test_update_central_boiler_state_simple_climate_valve_regulation(
             CONF_TPI_COEF_INT: 0.3,
             CONF_TPI_COEF_EXT: 0.1,
             CONF_PROP_FUNCTION: PROPORTIONAL_FUNCTION_TPI,
-            CONF_AUTO_FAN_MODE: CONF_AUTO_FAN_HIGH,
             CONF_AUTO_REGULATION_USE_DEVICE_TEMP: False,
             CONF_MINIMAL_ACTIVATION_DELAY: 30,
             CONF_MINIMAL_DEACTIVATION_DELAY: 0,
@@ -1641,7 +1662,7 @@ async def test_central_boiler_cancel_delayed_activation(hass: HomeAssistant):
     """
     from custom_components.versatile_thermostat.feature_central_boiler_manager import FeatureCentralBoilerManager
 
-    api_mock = MagicMock()
+    api_mock = MagicMock(**{"get_central_boiler_decider.return_value": None})
     manager = FeatureCentralBoilerManager(hass, api_mock)
     manager._name = "TestCentralBoilerManager"
 
@@ -1809,7 +1830,7 @@ async def test_central_boiler_keep_alive_disabled(hass: HomeAssistant):
     """Test that keep-alive is not activated when delay is 0"""
     from custom_components.versatile_thermostat.feature_central_boiler_manager import FeatureCentralBoilerManager
 
-    api_mock = MagicMock()
+    api_mock = MagicMock(**{"get_central_boiler_decider.return_value": None})
     manager = FeatureCentralBoilerManager(hass, api_mock)
     manager._name = "TestCentralBoilerManager"
 
@@ -1834,7 +1855,7 @@ async def test_central_boiler_keep_alive_enabled(hass: HomeAssistant):
     """Test that keep-alive works with configured delay"""
     from custom_components.versatile_thermostat.feature_central_boiler_manager import FeatureCentralBoilerManager
 
-    api_mock = MagicMock()
+    api_mock = MagicMock(**{"get_central_boiler_decider.return_value": None})
     manager = FeatureCentralBoilerManager(hass, api_mock)
     manager._name = "TestCentralBoilerManager"
 
@@ -1879,7 +1900,7 @@ async def test_central_boiler_keep_alive_resends_command(hass: HomeAssistant):
     from custom_components.versatile_thermostat.feature_central_boiler_manager import FeatureCentralBoilerManager
     from unittest.mock import AsyncMock
 
-    api_mock = MagicMock()
+    api_mock = MagicMock(**{"get_central_boiler_decider.return_value": None})
     manager = FeatureCentralBoilerManager(hass, api_mock)
     manager._name = "TestCentralBoilerManager"
 
@@ -1923,7 +1944,7 @@ async def test_central_boiler_keep_alive_respects_delayed_activation(hass: HomeA
     """Test that keep-alive does not trigger during delayed activation"""
     from custom_components.versatile_thermostat.feature_central_boiler_manager import FeatureCentralBoilerManager
 
-    api_mock = MagicMock()
+    api_mock = MagicMock(**{"get_central_boiler_decider.return_value": None})
     manager = FeatureCentralBoilerManager(hass, api_mock)
     manager._name = "TestCentralBoilerManager"
 
@@ -1972,7 +1993,7 @@ def _build_template_boiler_manager(hass: HomeAssistant, activation: str, deactiv
     """Build a central boiler manager configured with the given services, with their targets available"""
     hass.states.async_set("climate.hc1", "heat")
     hass.states.async_set("switch.boiler", "off")
-    manager = FeatureCentralBoilerManager(hass, MagicMock())
+    manager = FeatureCentralBoilerManager(hass, MagicMock(**{"get_central_boiler_decider.return_value": None}))
     _set_demand_sensors(manager)
     manager._name = "TestCentralBoilerManager"
     boiler_entity_mock = MagicMock()

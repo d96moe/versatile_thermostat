@@ -3,6 +3,7 @@
 # pylint: disable=invalid-name
 """Implements the VersatileThermostat climate component"""
 
+import asyncio
 import math
 from functools import partial
 from typing import Optional, Any, Generic
@@ -75,10 +76,8 @@ from .feature_power_manager import FeaturePowerManager
 from .feature_motion_manager import FeatureMotionManager
 from .feature_window_manager import FeatureWindowManager
 from .feature_safety_manager import FeatureSafetyManager
-from .feature_auto_start_stop_manager import FeatureAutoStartStopManager
 from .feature_lock_manager import FeatureLockManager
 from .feature_timed_preset_manager import FeatureTimedPresetManager
-from .feature_heating_failure_detection_manager import FeatureHeatingFailureDetectionManager
 from .feature_repair_incorrect_state_manager import FeatureRepairIncorrectStateManager
 from .feature_humidity_manager import FeatureHumidityManager
 from .inhibition_manager import InhibitionManager, ATTR_INHIBITION
@@ -106,7 +105,7 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         .union(FeatureSafetyManager.unrecorded_attributes)
         .union(FeatureLockManager.unrecorded_attributes)
         .union(FeatureTimedPresetManager.unrecorded_attributes)
-        .union(FeatureHeatingFailureDetectionManager.unrecorded_attributes)
+        .union(frozenset({"is_heating_failure_detection_configured", "heating_failure_detection_manager"}))
         .union(FeatureRepairIncorrectStateManager.unrecorded_attributes)
         .union(FeatureHumidityManager.unrecorded_attributes)
     )
@@ -226,11 +225,8 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         self._motion_manager: FeatureMotionManager = FeatureMotionManager(self, hass)
         self._window_manager: FeatureWindowManager = FeatureWindowManager(self, hass)
         self._safety_manager: FeatureSafetyManager = FeatureSafetyManager(self, hass)
-        # Auto start/stop is only for over_climate
-        self._auto_start_stop_manager: FeatureAutoStartStopManager | None = None
         self._lock_manager: FeatureLockManager = FeatureLockManager(self, hass)
         self._timed_preset_manager: FeatureTimedPresetManager = FeatureTimedPresetManager(self, hass)
-        self._heating_failure_detection_manager: FeatureHeatingFailureDetectionManager = FeatureHeatingFailureDetectionManager(self, hass)
         self._repair_incorrect_state_manager: FeatureRepairIncorrectStateManager = FeatureRepairIncorrectStateManager(self, hass)
         self._humidity_manager: FeatureHumidityManager = FeatureHumidityManager(self, hass)
 
@@ -241,7 +237,6 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         self.register_manager(self._safety_manager)
         self.register_manager(self._lock_manager)
         self.register_manager(self._timed_preset_manager)
-        self.register_manager(self._heating_failure_detection_manager)
         self.register_manager(self._repair_incorrect_state_manager)
         self.register_manager(self._humidity_manager)
 
@@ -251,6 +246,11 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         self._inhibition: InhibitionManager = InhibitionManager(self)
         # The last state read at the start of async_startup, reused by get_my_previous_state
         self._startup_last_state: tuple[State | None] | None = None
+
+        # Per-task re-entrancy guard for update_states to prevent recursive refresh storms
+        # without blocking distinct concurrent call chains (e.g. inhibition exit reconciliation)
+        self._updating_states_tasks: dict[asyncio.Task[Any], tuple[bool, str | None] | None] = {}
+        self._update_states_counter: int = 0
 
         self.post_init(entry_infos)
 
@@ -284,11 +284,6 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         managers = self._external_managers.load_feature_managers(self._entry_infos)
         for manager in managers:
             self.register_manager(manager)
-        # An external auto-start/stop manager owns the feature: the core one becomes a no-op
-        if self._external_managers.has_manager(CONF_AUTO_START_STOP_STABLE_NAME) and self._auto_start_stop_manager is not None:
-            if not getattr(self._auto_start_stop_manager, "_is_inert", False):
-                _LOGGER.debug("%s - Core auto-start/stop manager set inert because an external manager '%s' was attached", self, CONF_AUTO_START_STOP_STABLE_NAME)
-            self._auto_start_stop_manager.set_inert(True)
         return managers
 
     async def async_start_new_external_managers(self) -> None:
@@ -1296,24 +1291,14 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         return self._safety_manager
 
     @property
-    def auto_start_stop_manager(self) -> FeatureAutoStartStopManager | None:
-        """The auto-start/stop decision owner.
+    def auto_start_stop_manager(self) -> Any | None:
+        """The external auto-start/stop decision owner, if a plugin is registered.
 
         Resolves to an external feature manager registered under the stable name
-        ``auto_start_stop`` (a plugin owning the feature) and falls back to the
-        core implementation. The state arbitration reads its detection flag and
-        stop mode through this property, so the effective decision always comes
-        from the actual owner.
+        ``auto_start_stop``. The state arbitration reads its detection flag and
+        stop mode through this property.
         """
-        external = self.get_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
-        if external is not None:
-            return external
-        return self._auto_start_stop_manager
-
-    @property
-    def is_auto_start_stop_delegated(self) -> bool:
-        """True when an external manager owns the auto-start/stop decision."""
-        return self.auto_start_stop_manager is not None and self.auto_start_stop_manager is not self._auto_start_stop_manager
+        return self.get_feature_manager(CONF_AUTO_START_STOP_STABLE_NAME)
 
     @property
     def lock_manager(self) -> FeatureLockManager | None:
@@ -1324,11 +1309,6 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
     def timed_preset_manager(self) -> FeatureTimedPresetManager:
         """Get the timed preset manager"""
         return self._timed_preset_manager
-
-    @property
-    def heating_failure_detection_manager(self) -> FeatureHeatingFailureDetectionManager:
-        """Get the heating failure detection manager"""
-        return self._heating_failure_detection_manager
 
     @property
     def repair_incorrect_state_manager(self) -> FeatureRepairIncorrectStateManager:
@@ -1945,28 +1925,87 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
             _LOGGER.debug("%s - update_states is called but the entity is not initialized yet. Skip the update", self)
             return False
 
+        current_task = asyncio.current_task()
+        if current_task is not None and current_task in self._updating_states_tasks:
+            # Coalesce re-entrant refresh requests within the same task instead of recursing unboundedly
+            existing = self._updating_states_tasks[current_task]
+            pending_force = force if existing is None else (existing[0] or force)
+            pending_cause = _command_cause if _command_cause is not None else (existing[1] if existing is not None else None)
+            self._updating_states_tasks[current_task] = (pending_force, pending_cause)
+            return False
+
+        if current_task is not None:
+            self._updating_states_tasks[current_task] = None
+
+        any_changed = False
+        current_force = force
+        current_cause = _command_cause
+        max_passes = 3
+        try:
+            for _ in range(max_passes):
+                if current_task is not None:
+                    self._updating_states_tasks[current_task] = None
+
+                changed = await self._update_states_once(
+                    force=current_force,
+                    _command_cause=current_cause,
+                    _control_heating=_control_heating,
+                )
+                any_changed = any_changed or changed
+
+                pending = self._updating_states_tasks.get(current_task) if current_task is not None else None
+                if pending is None:
+                    break
+                current_force, current_cause = pending
+                self._state_manager.requested_state.force_changed()
+            else:
+                if current_task is not None and self._updating_states_tasks.get(current_task) is not None:
+                    _LOGGER.warning(
+                        "%s - update_states reached max re-entrant passes (%d); deferring further updates",
+                        self,
+                        max_passes,
+                    )
+        finally:
+            if current_task is not None:
+                self._updating_states_tasks.pop(current_task, None)
+
+        return any_changed
+
+    async def _update_states_once(
+        self,
+        force=False,
+        _command_cause: str | None = None,
+        *,
+        _control_heating: bool = True,
+    ) -> bool:
+        """Execute a single pass of state reconciliation and underlying command dispatch."""
+        self._update_states_counter += 1
         changed = False
         if self._state_manager.requested_state.is_changed:
+            previous_preset = self._state_manager.current_state.preset
             if changed := await self._state_manager.calculate_current_state(self):
                 _LOGGER.info("%s - current state changed to %s", self, self._state_manager.current_state)
                 sub_need_control_heating = False
+                # Internal hidden-preset overrides (power shedding, safety) must not reset
+                # the external auto_start_stop anti-bounce delay.
+                is_hidden_preset_transition = previous_preset in HIDDEN_PRESETS or self.vtherm_preset_mode in HIDDEN_PRESETS
                 # Apply preset
                 if self._state_manager.current_state.is_preset_changed:
                     _LOGGER.info("%s - Applying new preset: %s", self, self.vtherm_preset_mode)
                     self.send_event(EventType.PRESET_EVENT, {"preset": self.preset_mode})
                     if self.preset_mode not in HIDDEN_PRESETS:
                         self._attr_preset_mode = self.preset_mode
-                    # Reset auto_start_stop switch delay to allow immediate restart when preset changes
-                    if self.auto_start_stop_manager:
-                        self.auto_start_stop_manager.reset_switch_delay()
+                    if not is_hidden_preset_transition:
+                        # Reset auto_start_stop switch delay to allow immediate restart when preset changes
+                        self._reset_auto_start_stop_switch_delay()
 
                 # Apply temperature
                 if self._state_manager.current_state.is_target_temperature_changed:
                     _LOGGER.info("%s - Applying new target temperature: %s", self, self.target_temperature)
                     self._attr_native_target_temperature = self._state_manager.current_state.target_temperature
-                    # Reset auto_start_stop switch delay to allow immediate restart when target temp changes
-                    if self.auto_start_stop_manager:
-                        self.auto_start_stop_manager.reset_switch_delay()
+                    if not is_hidden_preset_transition:
+                        # Reset auto_start_stop switch delay to allow immediate restart when target temp changes
+                        self._reset_auto_start_stop_switch_delay()
 
                 # Apply hvac_mode
                 if self._state_manager.current_state.is_hvac_mode_changed:
@@ -1975,6 +2014,7 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
                     # Only a thermostat with a configured plugin which adjusts the regulated temperature can send a command first
                     if self._setpoint_modifiers:
                         await self._before_underlying_hvac_mode_change(_command_cause)
+                    was_overpowering = self.power_manager.is_overpowering_detected
                     # Delegate to all underlying
                     for under in self._underlyings:
                         set_mode_result = await under.set_hvac_mode(
@@ -1984,9 +2024,34 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
                         sub_need_control_heating = set_mode_result or sub_need_control_heating
                     self._attr_hvac_mode = to_legacy_ha_hvac_mode(self.vtherm_hvac_mode)
                     self.send_event(EventType.HVAC_MODE_EVENT, {"hvac_mode": str(self.vtherm_hvac_mode)})
-                    # Remove eventual overpowering if we want to turn-off
-                    if self.hvac_mode in [VThermHvacMode_OFF, VThermHvacMode_SLEEP] and self.power_manager.is_overpowering_detected:
-                        await self.power_manager.set_overpowering(False)
+
+                    # If an underlying startup was refused by check_overpowering(), reconcile preset
+                    # and target_temperature immediately into POWER so subsequent heating control
+                    # does not operate with the stale pre-shedding setpoint.
+                    if not was_overpowering and self.power_manager.is_overpowering_detected:
+                        await self._state_manager.calculate_current_preset(self)
+                        await self._state_manager.calculate_current_target_temperature(self)
+                        self._attr_native_target_temperature = self._state_manager.current_state.target_temperature
+                elif (
+                    previous_preset == VThermPreset.POWER
+                    and self.vtherm_preset_mode != VThermPreset.POWER
+                    and not self.power_manager.is_overpowering_detected
+                    and self.vtherm_hvac_mode in (VThermHvacMode_HEAT, VThermHvacMode_COOL)
+                ):
+                    # When leaving overpowering, restart any underlying that stayed off because its
+                    # startup was previously shed by check_overpowering().
+                    for under in self._underlyings:
+                        if under.hvac_mode == VThermHvacMode_OFF:
+                            set_mode_result = await under.set_hvac_mode(
+                                self.vtherm_hvac_mode,
+                                command_cause=_command_cause,
+                            )
+                            sub_need_control_heating = set_mode_result or sub_need_control_heating
+
+                # Clear overpowering only when the requested mode itself turns the VTherm off/sleep,
+                # never when a temporary feature override (e.g. auto_start_stop) sets effective OFF.
+                if self.requested_state.hvac_mode in [VThermHvacMode_OFF, VThermHvacMode_SLEEP] and self.power_manager.is_overpowering_detected:
+                    await self.power_manager.set_overpowering(False)
 
                 if changed:
                     transition_force = self._state_manager.current_state.is_hvac_mode_changed and (self.is_over_valve or (self.is_over_climate and self.have_valve_regulation))
@@ -1998,6 +2063,8 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
                             force=force or sub_need_control_heating,
                             _command_cause=_command_cause,
                         )
+            elif self.requested_state.hvac_mode in [VThermHvacMode_OFF, VThermHvacMode_SLEEP] and self.power_manager.is_overpowering_detected:
+                await self.power_manager.set_overpowering(False)
 
             self.calculate_hvac_action()
             self.update_custom_attributes()
@@ -2055,6 +2122,10 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         # own dedicated per-cycle mechanisms. A per-manager guard prevents a
         # faulty plugin from breaking the control loop.
         for manager in self._external_managers:
+            # Skip auto_start_stop when over_climate already refreshed it for this cycle
+            # or while overpowering holds the thermostat at power_temp.
+            if manager is self.auto_start_stop_manager and (self.is_over_climate or self.power_manager.is_overpowering_detected):
+                continue
             try:
                 await manager.refresh_state()
             except Exception as exc:  # pylint: disable=broad-except
@@ -2064,11 +2135,6 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
                     manager.name,
                     exc,
                 )
-
-        # Preserve the legacy manager until existing entries have migrated, but
-        # let an external manager with the same stable name take precedence.
-        if not self._external_managers.has_manager(HEATING_FAILURE_DETECTION_STABLE_NAME):
-            await self._heating_failure_detection_manager.refresh_state()
 
         # Check and repair state discrepancies
         await self._repair_incorrect_state_manager.check_and_repair()
@@ -2397,6 +2463,21 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
     ## Device changes events
     ##
 
+    def _reset_auto_start_stop_switch_delay(self) -> None:
+        """Reset the external auto-start/stop manager switch delay when available."""
+        reset_delay = getattr(self.auto_start_stop_manager, "reset_switch_delay", None)
+        if callable(reset_delay):
+            reset_delay()
+
+    async def _async_refresh_auto_start_stop(self) -> bool:
+        """Refresh the external auto-start/stop manager when it provides that hook."""
+        if self.power_manager.is_overpowering_detected:
+            return False
+        refresh_and_update = getattr(self.auto_start_stop_manager, "refresh_and_update_if_changed", None)
+        if callable(refresh_and_update):
+            return bool(await refresh_and_update())
+        return False
+
     @callback
     async def _async_temperature_changed(self, event: Event) -> callable:
         """Handle temperature of the temperature sensor changes.
@@ -2411,8 +2492,8 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         self.recalculate()
 
         # Potentially it generates a safety event
-        if await self._safety_manager.refresh_and_update_if_changed() or (self.auto_start_stop_manager and await self.auto_start_stop_manager.refresh_and_update_if_changed()):
-            _LOGGER.info("%s - Change in safety alert or auto_start_stopis detected. Force update states", self)
+        if await self._safety_manager.refresh_and_update_if_changed() or await self._async_refresh_auto_start_stop():
+            _LOGGER.info("%s - Change in safety alert or auto_start_stop is detected. Force update states", self)
             return dearm_window_auto
 
         await self.async_control_heating(force=False)
@@ -2473,8 +2554,8 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
         self.recalculate()
 
         # Potentially it generates a safety event
-        if await self._safety_manager.refresh_and_update_if_changed() or (self.auto_start_stop_manager and await self.auto_start_stop_manager.refresh_and_update_if_changed()):
-            _LOGGER.info("%s - Change in safety alert or auto_start_stopis detected. Force update states", self)
+        if await self._safety_manager.refresh_and_update_if_changed() or await self._async_refresh_auto_start_stop():
+            _LOGGER.info("%s - Change in safety alert or auto_start_stop is detected. Force update states", self)
             return
 
         await self.async_control_heating(force=False)
@@ -2740,8 +2821,7 @@ class BaseThermostat(ClimateEntity, RestoreEntity, Generic[T]):
 
         handler = self._hass.data.get(DOMAIN, {}).get("log_handler")
         if handler is None:
-            _LOGGER.warning("%s - Log collector is not initialized", self._name)
-            return
+            raise HomeAssistantError(f"{self._name} - Log collector is not initialized: reload the integration to restore it")
 
         await async_export_logs(
             hass=self._hass,

@@ -68,7 +68,7 @@ class FakeExternalPropFactory:
         raise NotImplementedError
 
 
-def _over_climate_entry(enable_auto_start_stop: bool = False) -> MockConfigEntry:
+def _over_climate_entry() -> MockConfigEntry:
     """Build the over_climate entry used by the reload tests."""
     return MockConfigEntry(
         domain=DOMAIN,
@@ -94,14 +94,6 @@ def _over_climate_entry(enable_auto_start_stop: bool = False) -> MockConfigEntry
             CONF_MINIMAL_DEACTIVATION_DELAY: 0,
             CONF_SAFETY_DELAY_MIN: 5,
             CONF_SAFETY_MIN_ON_PERCENT: 0.3,
-            **(
-                {
-                    CONF_USE_AUTO_START_STOP_FEATURE: True,
-                    CONF_AUTO_START_STOP_LEVEL: AUTO_START_STOP_LEVEL_FAST,
-                }
-                if enable_auto_start_stop
-                else {}
-            ),
         },
     )
 
@@ -189,8 +181,8 @@ class FakeHeatingFailureFeatureManagerFactory(FakeExternalFeatureManagerFactory)
     name = "heating_failure_detection"
 
 
-async def test_heating_failure_detection_prefers_the_plugin_over_the_core(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
-    """The heating failure detection resolves to the plugin manager when one is registered, not to the core one."""
+async def test_heating_failure_detection_uses_external_manager(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
+    """The stable heating failure slot resolves to the external manager."""
     api = VersatileThermostatAPI.get_vtherm_api(hass)
     api.register_feature_manager(FakeHeatingFailureFeatureManagerFactory())
 
@@ -201,65 +193,45 @@ async def test_heating_failure_detection_prefers_the_plugin_over_the_core(hass: 
 
         external_manager = entity.get_feature_manager("heating_failure_detection")
         assert isinstance(external_manager, FakeExternalFeatureManager)
-        assert external_manager is not entity.heating_failure_detection_manager
     finally:
         api.unregister_feature_manager("heating_failure_detection")
 
 
-async def test_auto_start_stop_manager_falls_back_to_core_manager(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
-    """The access point returns the core manager when no external owner exists."""
+async def test_heating_failure_detection_absent_without_plugin(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
+    """No built-in manager occupies the heating failure slot."""
+    await _setup_only_entry(hass)
+    entity: ThermostatOverClimate = search_entity(hass, "climate.theoverclimatemockname", "climate")
+    assert entity.get_feature_manager("heating_failure_detection") is None
+
+
+async def test_auto_start_stop_manager_is_none_without_external_plugin(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
+    """The access point returns None when no external auto-start/stop plugin is registered."""
     await _setup_only_entry(hass)
     entity: ThermostatOverClimate = search_entity(hass, "climate.theoverclimatemockname", "climate")
     assert entity
-    assert entity.auto_start_stop_manager is entity._auto_start_stop_manager
+    assert entity.auto_start_stop_manager is None
 
 
-async def test_external_auto_start_stop_makes_core_manager_inert(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event, caplog):
-    """The core manager logs its no-op refresh after an external owner attaches."""
+async def test_removing_external_manager_and_reloading_clears_auto_start_stop_manager(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
+    """Reloading without the external owner clears the auto-start/stop manager."""
     api = VersatileThermostatAPI.get_vtherm_api(hass)
     api.register_feature_manager(FakeAutoStartStopFeatureManagerFactory())
-
-    try:
-        await _setup_only_entry(hass)
-        entity: ThermostatOverClimate = search_entity(hass, "climate.theoverclimatemockname", "climate")
-        assert entity
-        core_manager = entity._auto_start_stop_manager
-        assert core_manager._is_inert is True
-
-        with caplog.at_level(logging.DEBUG):
-            assert await core_manager.refresh_and_update_if_changed() is False
-
-        assert any("auto start/stop core manager is inert" in record.message for record in caplog.records)
-    finally:
-        api.unregister_feature_manager("auto_start_stop")
-
-
-async def test_removing_external_manager_and_reloading_restores_core_manager(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
-    """Reloading without the external owner restores normal core detection."""
-    api = VersatileThermostatAPI.get_vtherm_api(hass)
-    api.register_feature_manager(FakeAutoStartStopFeatureManagerFactory())
-    entry = _over_climate_entry(enable_auto_start_stop=True)
+    entry = _over_climate_entry()
 
     try:
         await _setup_only_entry(hass, entry)
         await hass.async_block_till_done()
         delegated_entity: ThermostatOverClimate = search_entity(hass, "climate.theoverclimatemockname", "climate")
         assert delegated_entity
-        assert delegated_entity._auto_start_stop_manager._is_inert is True
+        assert isinstance(delegated_entity.auto_start_stop_manager, FakeExternalFeatureManager)
 
         api.unregister_feature_manager("auto_start_stop")
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
 
-        core_entity: ThermostatOverClimate = search_entity(hass, "climate.theoverclimatemockname", "climate")
-        assert core_entity
-        core_manager = core_entity._auto_start_stop_manager
-        assert core_manager._is_inert is False
-        assert core_entity.auto_start_stop_manager is core_manager
-
-        core_manager._auto_start_stop_algo.should_be_turned_off = MagicMock(return_value=False)
-        assert await core_manager.refresh_state() is False
-        core_manager._auto_start_stop_algo.should_be_turned_off.assert_called_once()
+        reloaded_entity: ThermostatOverClimate = search_entity(hass, "climate.theoverclimatemockname", "climate")
+        assert reloaded_entity
+        assert reloaded_entity.auto_start_stop_manager is None
     finally:
         api.unregister_feature_manager("auto_start_stop")
 
@@ -387,6 +359,50 @@ async def test_reload_only_entry_keeps_prop_algorithm(hass: HomeAssistant, skip_
         assert api.get_prop_algorithm("fake_external_prop") is factory
     finally:
         api.unregister_prop_algorithm("fake_external_prop")
+
+
+async def test_update_only_entry_keeps_global_config(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):
+    """Updating the only entry must keep the parameters read from configuration.yaml."""
+
+    expert_params = {
+        "kp": 0.4,
+        "ki": 0.08,
+        "k_ext": 0.1,
+        "offset_max": 5.0,
+        "accumulated_error_threshold": 50.0,
+        "overheat_protection": True,
+    }
+    short_ema_params = {"max_alpha": 0.6, "halflife_sec": 301.0, "precision": 3}
+    safety_mode = {"check_outdoor_sensor": False}
+    assert await async_setup_component(
+        hass,
+        DOMAIN,
+        {
+            DOMAIN: {
+                "auto_regulation_expert": expert_params,
+                "short_ema_params": short_ema_params,
+                "safety_mode": safety_mode,
+                "max_on_percent": 0.8,
+            }
+        },
+    )
+
+    entry = await _setup_only_entry(hass)
+
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_AUTO_REGULATION_MODE: CONF_AUTO_REGULATION_EXPERT})
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+    api = VersatileThermostatAPI.get_vtherm_api(hass)
+    assert api.self_regulation_expert == expert_params
+    assert api.short_ema_params == short_ema_params
+    assert api.safety_mode == safety_mode
+    assert api.max_on_percent == 0.8
+
+    entity: ThermostatOverClimate = search_entity(hass, "climate.theoverclimatemockname", "climate")
+    assert entity
+    assert entity._regulation_algo.kp == 0.4
+    assert entity._regulation_algo.ki == 0.08
 
 
 async def test_unload_last_entry_without_plugin_removes_api(hass: HomeAssistant, skip_hass_states_is_state, skip_send_event):

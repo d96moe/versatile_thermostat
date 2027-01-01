@@ -525,6 +525,40 @@ async def test_state_manager_calculate_hvac_mode(
         fake_vtherm.set_hvac_off_reason.assert_not_called()
 
 
+async def test_state_manager_overpowering_prevents_auto_stop_off(hass: HomeAssistant) -> None:
+    """When overpowering is active, auto_start_stop must not override effective HVAC mode to OFF."""
+    fake_vtherm = MagicMock(spec=BaseThermostat)
+    type(fake_vtherm).name = PropertyMock(return_value="the name")
+    type(fake_vtherm).is_over_climate = PropertyMock(return_value=True)
+    type(fake_vtherm).vtherm_hvac_modes = PropertyMock(return_value=[VThermHvacMode_HEAT, VThermHvacMode_OFF])
+    type(fake_vtherm).vtherm_preset_modes = PropertyMock(return_value=[VThermPreset.BOOST])
+    type(fake_vtherm).is_sleeping = PropertyMock(return_value=False)
+    type(fake_vtherm).hvac_off_reason = PropertyMock(return_value=None)
+    type(fake_vtherm).is_inhibited = PropertyMock(return_value=False)
+    type(fake_vtherm).is_overpowering_detected = PropertyMock(return_value=True)
+    type(fake_vtherm).last_central_mode = PropertyMock(return_value=CENTRAL_MODE_AUTO)
+    fake_vtherm.set_hvac_off_reason = MagicMock()
+    fake_vtherm.set_hvac_mode_reason = MagicMock()
+
+    fake_vtherm.safety_manager = MagicMock()
+    type(fake_vtherm.safety_manager).is_safety_detected = PropertyMock(return_value=False)
+    fake_vtherm.window_manager = MagicMock()
+    type(fake_vtherm.window_manager).is_window_detected = PropertyMock(return_value=False)
+    fake_vtherm.auto_start_stop_manager = MagicMock()
+    type(fake_vtherm.auto_start_stop_manager).is_auto_stop_detected = PropertyMock(return_value=True)
+    type(fake_vtherm.auto_start_stop_manager).stop_mode = PropertyMock(return_value=VThermHvacMode_OFF)
+
+    state_manager = StateManager()
+    state_manager.requested_state.set_state(hvac_mode=VThermHvacMode_HEAT, preset=VThermPreset.BOOST, target_temperature=21.5)
+    state_manager.current_state.set_state(hvac_mode=VThermHvacMode_HEAT, preset=VThermPreset.POWER, target_temperature=13.0)
+    state_manager.requested_state.reset_changed()
+    state_manager.current_state.reset_changed()
+
+    changed = await state_manager.calculate_current_hvac_mode(fake_vtherm)
+    assert changed is False
+    assert state_manager.current_state.hvac_mode == VThermHvacMode_HEAT
+
+
 @pytest.mark.parametrize(
     "current_hvac_mode,requested_preset,current_preset,is_overpowering_detected,is_safety_detected,last_central_mode,expected_result,expected_preset,expected_temperature_reason",
     # fmt: off
@@ -602,6 +636,39 @@ async def test_state_manager_calculate_current_preset(
 
     if expected_temperature_reason is not None:
         fake_vtherm.set_temperature_reason.assert_called_with(expected_temperature_reason)
+
+
+@pytest.mark.parametrize(
+    ("timed_preset", "expected_preset"),
+    [(VThermPreset.COMFORT, VThermPreset.COMFORT), (None, VThermPreset.ECO)],
+    ids=["timed-preset-active", "timed-preset-inactive"],
+)
+async def test_state_manager_timed_preset_when_effective_hvac_mode_is_off(
+    hass: HomeAssistant, timed_preset: VThermPreset | None, expected_preset: VThermPreset
+) -> None:
+    """The timed preset remains effective in OFF mode and desired state otherwise applies."""
+    state_manager = StateManager()
+    state_manager.requested_state.set_state(hvac_mode=VThermHvacMode_HEAT, preset=VThermPreset.ECO, target_temperature=22)
+    state_manager.current_state.set_state(hvac_mode=VThermHvacMode_OFF, preset=VThermPreset.ECO, target_temperature=22)
+    state_manager.current_state.reset_changed()
+
+    fake_vtherm = MagicMock(spec=BaseThermostat)
+    type(fake_vtherm).name = PropertyMock(return_value="the name")
+    type(fake_vtherm).last_central_mode = PropertyMock(return_value=CENTRAL_MODE_AUTO)
+    fake_vtherm.set_temperature_reason = MagicMock()
+    fake_vtherm.power_manager = MagicMock()
+    type(fake_vtherm.power_manager).is_overpowering_detected = PropertyMock(return_value=False)
+    fake_vtherm.safety_manager = MagicMock()
+    type(fake_vtherm.safety_manager).is_safety_detected = PropertyMock(return_value=False)
+    fake_vtherm.timed_preset_manager = MagicMock()
+    type(fake_vtherm.timed_preset_manager).is_timed_preset_active = PropertyMock(return_value=timed_preset is not None)
+    type(fake_vtherm.timed_preset_manager).timed_preset = PropertyMock(return_value=timed_preset)
+
+    changed = await state_manager.calculate_current_preset(fake_vtherm)
+
+    assert state_manager.current_state.preset == expected_preset
+    assert state_manager.requested_state.preset == VThermPreset.ECO
+    assert changed is (timed_preset is not None)
 
 
 @pytest.mark.parametrize(
